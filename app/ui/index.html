@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TI-Boy Link</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="mock.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <div class="bezel">
+      <div class="bezel-top">
+        <span class="led" id="led" title="Lights up while a link cable carries data"></span>
+        <span class="led-label">LINK</span>
+        <span class="bezel-rule"></span>
+        <span class="bezel-text">DOT MATRIX WITH LINK CABLE</span>
+        <span class="bezel-rule short"></span>
+      </div>
+
+      <main class="lcd" id="lcd">
+        <nav class="tabs" role="tablist" aria-label="Sections">
+          <button role="tab" data-tab="link" aria-selected="true">LINK</button>
+          <button role="tab" data-tab="saves" aria-selected="false">SAVES</button>
+          <button role="tab" data-tab="files" aria-selected="false">FILES</button>
+          <button role="tab" data-tab="log" aria-selected="false">LOG</button>
+          <span class="tabs-status" id="calc-count"></span>
+        </nav>
+
+        <section class="page" id="page-link" role="tabpanel">
+          <div class="cols">
+            <div class="box" id="local-box">
+              <h2>THIS COMPUTER</h2>
+              <div id="local"></div>
+            </div>
+            <div class="box" id="online-box">
+              <h2>ONLINE</h2>
+              <div id="online-off" class="online-off">
+                <p class="lead">Play with a friend on another computer, anywhere.</p>
+                <button class="btn primary wide" data-action="host">▶ HOST A ROOM</button>
+                <form id="join-form" class="join" autocomplete="off">
+                  <label for="join-code">or type a friend's room code</label>
+                  <div class="join-row">
+                    <input id="join-code" maxlength="9" placeholder="K7QM-2XPR" spellcheck="false" autocapitalize="characters">
+                    <button class="btn" type="submit">JOIN</button>
+                  </div>
+                </form>
+                <p class="note" id="you-appear"></p>
+              </div>
+              <div id="online"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-saves" role="tabpanel" hidden>
+          <div class="toolbar" id="saves-toolbar"></div>
+          <div id="saves"></div>
+        </section>
+
+        <section class="page" id="page-files" role="tabpanel" hidden>
+          <div id="files"></div>
+        </section>
+
+        <section class="page" id="page-log" role="tabpanel" hidden>
+          <div class="toolbar">
+            <span class="toolbar-text">What the app did, newest at the bottom.</span>
+            <button class="btn" data-action="reveal" data-what="log">OPEN FULL LINK LOG</button>
+          </div>
+          <ol class="log" id="log"></ol>
+        </section>
+
+        <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+      </main>
+    </div>
+
+    <footer class="body-bottom">
+      <div class="brand">
+        <span class="brand-name">TI-Boy</span><span class="brand-link">Link</span>
+        <span class="brand-sub">FOR TI-84 PLUS CE</span>
+      </div>
+      <div class="pills">
+        <div class="pill-wrap"><button class="pill" data-action="settings" aria-label="Settings"></button><span>SETTINGS</span></div>
+        <div class="pill-wrap"><button class="pill" data-action="help" aria-label="Help"></button><span>HELP</span></div>
+      </div>
+      <div class="speaker" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </footer>
+  </div>
+
+  <dialog id="dialog" class="box dialog">
+    <form method="dialog" id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-body"></div>
+      <div class="dialog-buttons" id="dialog-buttons"></div>
+    </form>
+  </dialog>
+</body>
+</html>

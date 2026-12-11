@@ -6,6 +6,15 @@ USB Game Boy / Game Boy Color Link Cable support for **TI-Boy CE** on the **TI-8
 
 ---
 
+## Desktop App: TI-Boy Link (macOS & Windows)
+
+[`app/`](app/README.md) holds a desktop app that replaces TI Connect CE and `tiboy_relay.py`:
+automatic link cables for any number of calculators on one computer, online rooms for playing
+with a friend on another computer, save backups (`.sav` export/import, restore), and file
+transfer including one-button TIBOYLNK install. See [app/README.md](app/README.md).
+
+---
+
 ## Features
 
 - **Isolated Experimental Build (`TIBOYLNK.8xp` + `TIBoyLnk.8xv`)**

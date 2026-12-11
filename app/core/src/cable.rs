@@ -6,9 +6,19 @@
 //! answer game data: one made-up byte shifts a whole Pokémon party (see revision 5 in
 //! the project history).
 //!
-//! The cable adds one thing. A calculator announces "I'm ready for a byte" exactly once.
-//! If the other end is not there yet, that announcement would be lost and both games would
-//! wait forever, so the cable remembers it and delivers it when the other end arrives.
+//! The cable adds two things.
+//!
+//! A calculator announces "I'm ready for a byte" exactly once. If the other end is not there
+//! yet, that announcement would be lost and both games would wait forever, so the cable
+//! remembers it and delivers it when the other end arrives.
+//!
+//! The clocking calculator gives up on a byte after about 300 ms (3 tries of 100 ms) and ends
+//! the session with a link timeout. Internet relay servers sometimes hold a packet that long.
+//! The ready announcement already contains the exact byte the other calculator will answer
+//! with, so when the real answer is about to miss that deadline the cable delivers that byte
+//! itself ([`RESCUE_AFTER`]). The request still goes to the other calculator as usual. The
+//! cable only does this for an announcement that is still open, and only when the alternative
+//! is a guaranteed timeout.
 
 use std::time::Duration;
 
@@ -20,6 +30,10 @@ use crate::frame::{Frame, Kind, SC_STILL_ARMED};
 
 /// Enough for seconds of play. A port that falls this far behind is stuck.
 const QUEUE: usize = 64;
+/// How long an answer may take before the cable steps in. TIBOYLNK's deadline is 3 tries of
+/// 100 ms; this leaves about 30 ms for the answer to cross USB. In simulation, trades at a
+/// ~320 ms round trip went from 0/10 to 10/10 with this (`rescue_survey` in the tests).
+pub const RESCUE_AFTER: Duration = Duration::from_millis(270);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,6 +105,8 @@ pub struct CableStatus {
     pub exchanged: u64,
     /// Requests a calculator had to repeat because the answer was slow.
     pub retries: u64,
+    /// Late answers the cable delivered from the ready announcement.
+    pub rescued: u64,
     pub last_ms: f64,
     pub average_ms: f64,
     pub worst_ms: f64,
@@ -128,9 +144,20 @@ pub struct Cable {
 impl Cable {
     /// `trace` receives one readable line per game frame, for the session log.
     pub fn new(trace: Option<mpsc::UnboundedSender<String>>) -> Cable {
+        Cable::build(trace, true)
+    }
+
+    /// A cable that never steps in for a late answer (for comparison in tests).
+    pub fn without_rescue() -> Cable {
+        Cable::build(None, false)
+    }
+
+    fn build(trace: Option<mpsc::UnboundedSender<String>>, rescue: bool) -> Cable {
         let (commands, rx) = mpsc::unbounded_channel();
         let (status_tx, status) = watch::channel(CableStatus::default());
-        tokio::spawn(Worker::new(status_tx, trace).run(rx));
+        let mut worker = Worker::new(status_tx, trace);
+        worker.rescue = rescue;
+        tokio::spawn(worker.run(rx));
         Cable { commands, status }
     }
     pub fn attach(&self, side: Side, port: LinkPort) {
@@ -147,7 +174,11 @@ struct End {
     /// The unanswered "ready for a byte" announcement from this end.
     armed: Option<Frame>,
     last_response: Option<u8>,
-    request: Option<(Frame, Instant)>,
+    /// This end's open request: the frame, when it was first seen, and whether the cable
+    /// may still step in for it.
+    request: Option<(Frame, Instant, bool)>,
+    /// A request the cable answered; the real answer is dropped when it arrives.
+    rescued: Option<u8>,
     last_heard: Option<Instant>,
 }
 
@@ -161,6 +192,7 @@ struct Worker {
     publish: watch::Sender<CableStatus>,
     trace: Option<mpsc::UnboundedSender<String>>,
     started: Instant,
+    rescue: bool,
 }
 
 impl Worker {
@@ -175,14 +207,18 @@ impl Worker {
             publish,
             trace,
             started: Instant::now(),
+            rescue: true,
         }
     }
 
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
+            let rescue_at = self.next_rescue();
             let [a, b] = &mut self.ends;
             tokio::select! {
+                // Plugging in and out goes first, so frames never overtake an attach.
+                biased;
                 cmd = commands.recv() => match cmd {
                     Some(Command::Attach(side, port)) => self.attach(side, port),
                     Some(Command::Detach(side)) => self.detach(side, "disconnected"),
@@ -196,6 +232,9 @@ impl Worker {
                 ev = next_event(a) => self.on_event(Side::A, ev),
                 ev = next_event(b) => self.on_event(Side::B, ev),
                 _ = tick.tick() => self.check_silence(),
+                _ = tokio::time::sleep_until(rescue_at.unwrap_or_else(Instant::now)), if rescue_at.is_some() => {
+                    self.rescue_late_answers();
+                }
             }
             let status = &self.status;
             self.publish.send_if_modified(|s| {
@@ -247,6 +286,46 @@ impl Worker {
         }
     }
 
+    fn next_rescue(&self) -> Option<Instant> {
+        if !self.rescue {
+            return None;
+        }
+        let ends = self.ends.iter().filter_map(|e| e.request);
+        ends.filter(|r| r.2).map(|r| r.1 + RESCUE_AFTER).min()
+    }
+
+    fn rescue_late_answers(&mut self) {
+        let now = Instant::now();
+        for side in Side::BOTH {
+            let [a, b] = &mut self.ends;
+            let (me, peer) = if side == Side::A { (a, b) } else { (b, a) };
+            let Some((req, since, true)) = me.request else { continue };
+            if now < since + RESCUE_AFTER {
+                continue;
+            }
+            me.request = Some((req, since, false));
+            // Only an announcement that is still open and is the one the request targets.
+            let Some(ready) = peer.armed.filter(|r| r.seq() == req.arg()) else { continue };
+            peer.armed = None;
+            me.request = None;
+            me.rescued = Some(req.seq());
+            let answer = Frame::new(Kind::SlaveResponse, req.seq(), ready.sb(), 0x7E, 0);
+            self.status.rescued += 1;
+            self.record_exchange((now - since).as_secs_f64() * 1000.0);
+            self.log(|| format!("{side:?} <- {answer:?} (late answer delivered by the cable)"));
+            self.send(side, answer);
+        }
+    }
+
+    fn record_exchange(&mut self, ms: f64) {
+        let s = &mut self.status;
+        s.exchanged += 1;
+        self.total_ms += ms;
+        s.last_ms = ms;
+        s.average_ms = self.total_ms / s.exchanged as f64;
+        s.worst_ms = s.worst_ms.max(ms);
+    }
+
     fn send(&mut self, side: Side, frame: Frame) {
         let Some(port) = &self.ends[side as usize].port else { return };
         if frame.kind().is_keepalive() && port.frames.capacity() < QUEUE {
@@ -265,17 +344,23 @@ impl Worker {
         let now = Instant::now();
         self.ends[side as usize].last_heard = Some(now);
         self.status.end_mut(side).alive = true;
-        self.observe(side, &frame, now);
+        let forward = self.observe(side, &frame, now);
         if !frame.kind().is_keepalive() {
-            self.log(|| format!("{side:?} -> {:?}: {frame:?}", side.other()));
+            let note = if forward { "" } else { " (already answered by the cable)" };
+            self.log(|| format!("{side:?} -> {:?}: {frame:?}{note}", side.other()));
         }
-        self.send(side.other(), frame);
+        if forward {
+            self.send(side.other(), frame);
+        }
     }
 
-    /// Keep track of who is waiting for what. Never changes what gets forwarded.
-    fn observe(&mut self, side: Side, frame: &Frame, now: Instant) {
+    /// Keep track of who is waiting for what. Returns false only for the real answer to a
+    /// request the cable already answered.
+    fn observe(&mut self, side: Side, frame: &Frame, now: Instant) -> bool {
         let [a, b] = &mut self.ends;
         let (me, peer) = if side == Side::A { (a, b) } else { (b, a) };
+        let mut forward = true;
+        let mut finished = None;
         match frame.kind() {
             Kind::Hello => self.status.end_mut(side).revision = Some(frame.arg()),
             Kind::Ping => {}
@@ -286,8 +371,13 @@ impl Worker {
             Kind::SlaveReady => me.armed = Some(*frame),
             Kind::SlaveCancel => me.armed = None,
             Kind::MasterRequest => match &me.request {
-                Some((old, _)) if old == frame => self.status.retries += 1,
-                _ => me.request = Some((*frame, now)),
+                Some((old, ..)) if old == frame => self.status.retries += 1,
+                _ if me.rescued == Some(frame.seq()) => self.status.retries += 1,
+                _ => {
+                    // A new byte: the answer to any earlier one can no longer matter.
+                    me.rescued = None;
+                    me.request = Some((*frame, now, true));
+                }
             },
             Kind::SlaveResponse => {
                 if frame.sc() == SC_STILL_ARMED {
@@ -303,17 +393,21 @@ impl Worker {
                     me.armed = None;
                 }
                 me.last_response = Some(frame.seq());
-                if let Some((_, sent)) = peer.request.take_if(|(r, _)| r.seq() == frame.seq()) {
-                    let ms = (now - sent).as_secs_f64() * 1000.0;
-                    let s = &mut self.status;
-                    s.exchanged += 1;
-                    self.total_ms += ms;
-                    s.last_ms = ms;
-                    s.average_ms = self.total_ms / s.exchanged as f64;
-                    s.worst_ms = s.worst_ms.max(ms);
+                if peer.rescued == Some(frame.seq()) {
+                    // Sequence numbers wrap around, so forget this one once its answer is in.
+                    peer.rescued = None;
+                    forward = false;
+                } else if let Some((_, sent, _)) =
+                    peer.request.take_if(|(r, ..)| r.seq() == frame.seq())
+                {
+                    finished = Some((now - sent).as_secs_f64() * 1000.0);
                 }
             }
         }
+        if let Some(ms) = finished {
+            self.record_exchange(ms);
+        }
+        forward
     }
 }
 
@@ -386,6 +480,53 @@ mod tests {
         let (pb, mut db) = LinkPort::pair();
         cable.attach(Side::B, pb);
         assert_eq!(recv(&mut db).await, Some(ready));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delivers_a_late_answer_from_the_open_announcement() {
+        let cable = Cable::new(None);
+        let (pa, mut da) = LinkPort::pair();
+        let (pb, mut db) = LinkPort::pair();
+        cable.attach(Side::A, pa);
+        cable.attach(Side::B, pb);
+        put(&db, Frame::new(Kind::SlaveReady, 8, 0x42, 0xFE, 0));
+        assert_eq!(recv(&mut da).await.unwrap().kind(), Kind::SlaveReady);
+        let req = Frame::new(Kind::MasterRequest, 3, 0x11, 0xFF, 8);
+        put(&da, req);
+        assert_eq!(recv(&mut db).await, Some(req));
+        // Not yet...
+        tokio::time::sleep(RESCUE_AFTER - Duration::from_millis(20)).await;
+        assert_eq!(cable.status.borrow().rescued, 0);
+        assert_eq!(da.frames.try_recv().ok(), None);
+        // ...but after 270 ms the cable answers with the announced byte.
+        let answer = recv(&mut da).await.unwrap();
+        assert_eq!((answer.kind(), answer.seq(), answer.sb(), answer.sc()), (Kind::SlaveResponse, 3, 0x42, 0x7E));
+        // The real answer arrives late and is not delivered twice; the next round is normal.
+        put(&db, Frame::new(Kind::SlaveResponse, 3, 0x42, 0x7E, 0));
+        let next_ready = Frame::new(Kind::SlaveReady, 9, 0x43, 0xFE, 0);
+        put(&db, next_ready);
+        assert_eq!(recv(&mut da).await, Some(next_ready));
+        assert_eq!(cable.status.borrow().rescued, 1);
+
+        // Much later the sequence number comes round again. That answer must get through.
+        for round in 0..2u8 {
+            let req = Frame::new(Kind::MasterRequest, 3, 0x20 + round, 0xFF, 9 + round);
+            put(&da, req);
+            assert_eq!(recv(&mut db).await, Some(req));
+            let real = Frame::new(Kind::SlaveResponse, 3, 0x43 + round, 0x7E, 0);
+            put(&db, real);
+            assert_eq!(recv(&mut da).await, Some(real), "round {round}");
+            let ready = Frame::new(Kind::SlaveReady, 10 + round, 0x44 + round, 0xFE, 0);
+            put(&db, ready);
+            assert_eq!(recv(&mut da).await, Some(ready));
+        }
+
+        // A request for an announcement that has moved on is never answered by the cable.
+        put(&da, Frame::new(Kind::MasterRequest, 4, 0x12, 0xFF, 7));
+        recv(&mut db).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(recv(&mut da).await, None);
+        assert_eq!(cable.status.borrow().rescued, 1);
     }
 
     #[tokio::test]

@@ -1,0 +1,22 @@
+[package]
+name = "tiboy-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TI-Boy Link: link cable, save backups and file transfer for TI-84 Plus CE"
+
+[features]
+# Simulated calculators instead of USB (run with TIBOY_LINK_DEMO=1).
+demo = ["tiboy-link-core/sim"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tiboy-link-core = { path = "../core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+serde = { version = "1", features = ["derive"] }

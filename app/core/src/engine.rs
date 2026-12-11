@@ -84,6 +84,15 @@ pub struct CalcView {
     pub files: Vec<FileView>,
     pub job: Option<Job>,
     pub error: Option<String>,
+    /// Where this calculator is plugged in: a local cable end, or the online room.
+    pub plugged: Option<Plugged>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Plugged {
+    Cable { cable: usize, side: Side },
+    Online { side: Side },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -219,10 +228,26 @@ impl Engine {
         self.0.library.root()
     }
 
+    pub fn backup_file(&self, id: &str) -> Result<PathBuf> {
+        self.0.library.sav_file(id)
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let s = self.state();
         Snapshot {
-            calcs: s.calcs.values().map(|c| c.view.clone()).collect(),
+            calcs: s
+                .calcs
+                .values()
+                .map(|c| {
+                    let mut v = c.view.clone();
+                    v.plugged = match c.slot {
+                        Some(Slot::Local(cable, side)) => Some(Plugged::Cable { cable, side }),
+                        Some(Slot::Online) => s.online.as_ref().map(|o| Plugged::Online { side: o.my_side }),
+                        None => None,
+                    };
+                    v
+                })
+                .collect(),
             cables: s.cables.iter().map(|c| c.status.borrow().clone()).collect(),
             online: s.online.as_ref().map(|o| OnlineView {
                 role: o.session.role,
@@ -305,6 +330,7 @@ impl Engine {
                     files: vec![],
                     job: None,
                     error: None,
+                    plugged: None,
                 },
                 found: f,
                 entries: vec![],

@@ -157,6 +157,14 @@ impl Library {
         Ok(vars.remove(0))
     }
 
+    /// The `.sav` file of a backup, for showing it in Finder or Explorer.
+    pub fn sav_file(&self, id: &str) -> Result<PathBuf> {
+        if !valid_id(id) || !self.path(id, "8xv").is_file() {
+            return Err(Error::Save("that backup does not exist".into()));
+        }
+        Ok(self.path(id, "sav"))
+    }
+
     pub fn export_sav(&self, id: &str, to: &Path) -> Result<()> {
         let sav = save::unpack(self.load(id)?.body()?)?;
         Ok(std::fs::write(to, sav)?)
@@ -310,8 +318,9 @@ mod tests {
         std::fs::create_dir_all(lib.root().join("x")).unwrap();
         std::fs::write(lib.root().join("x/bad.json"), b"{").unwrap();
         assert_eq!(lib.list(), vec![]);
-        for id in ["../../etc/passwd", "a/../b", "a", "/a/b", "a/b/c", "a\\b/c", ""] {
+        for id in ["../../etc/passwd", "a/../b", "x/../../y", "a", "/a/b", "a/b/c", "a\\b/c", "", "a/."] {
             assert!(lib.load(id).is_err(), "{id}");
+            assert!(lib.sav_file(id).is_err(), "{id}");
         }
         std::fs::remove_dir_all(lib.root()).unwrap();
     }

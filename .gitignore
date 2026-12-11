@@ -11,3 +11,4 @@ __pycache__/
 src/build/
 tools/**/obj/
 app/target/
+app/src-tauri/gen/

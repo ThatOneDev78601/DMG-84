@@ -80,6 +80,8 @@ async fn two_computers_meet_by_room_code_and_trade() {
 }
 
 /// Strict networks block direct connections, so everything goes through a relay server.
+/// Trades must work there. Battles are reported, not required: relay servers sometimes hold
+/// packets for 150-350 ms, longer than the 10 frames Crystal gives a battle move.
 #[tokio::test]
 #[ignore]
 async fn works_when_only_the_relay_server_is_reachable() {
@@ -95,27 +97,48 @@ async fn works_when_only_the_relay_server_is_reachable() {
     let (pb, db) = LinkPort::pair();
     hc.attach(Side::A, pa);
     gc.attach(Side::B, pb);
-    hc.attach(Side::B, host.ports.recv().await.unwrap());
-    gc.attach(Side::A, guest.ports.recv().await.unwrap());
+    let soon = Duration::from_secs(10);
+    hc.attach(Side::B, tokio::time::timeout(soon, host.ports.recv()).await.unwrap().unwrap());
+    gc.attach(Side::A, tokio::time::timeout(soon, guest.ports.recv()).await.unwrap().unwrap());
     let (mut a, mut b) = (Crystal::new(da, Side::A), Crystal::new(db, Side::B));
+    let t0 = Instant::now();
+
+    // Each game keeps running until both are done, as real calculators would.
+    macro_rules! both {
+        ($fa:expr, $fb:expr) => {{
+            let (done_a, done_b) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+            tokio::join!(
+                async { let r = $fa; done_a.set(true); while !done_b.get() { a.idle(Duration::from_millis(20)).await; } r },
+                async { let r = $fb; done_b.set(true); while !done_a.get() { b.idle(Duration::from_millis(20)).await; } r },
+            )
+        }};
+    }
     let wait = Duration::from_secs(20);
-    let (x, y) = tokio::join!(a.find_partner(wait), b.find_partner(wait));
+    let (x, y) = both!(a.find_partner(wait).await, b.find_partner(wait).await);
     x.unwrap();
     y.unwrap();
-    for turn in 0..5u8 {
-        let (x, y) = tokio::join!(
-            async {
-                let r = a.exchange_choice(turn, 10).await;
-                a.idle(Duration::from_secs(3)).await;
-                r
-            },
-            async {
-                let r = b.exchange_choice(turn + 5, 10).await;
-                b.idle(Duration::from_secs(3)).await;
-                r
-            }
-        );
-        assert_eq!((x.unwrap(), y.unwrap()), (turn + 5, turn));
+    for n in [10usize, 444, 200] {
+        let (ma, mb): (Vec<u8>, Vec<u8>) =
+            ((0..n).map(|i| (i * 7 % 250) as u8 | 1).collect(), (0..n).map(|i| (i * 3 % 250) as u8 | 1).collect());
+        let (ga, gb) = both!(a.exchange_block(&ma).await, b.exchange_block(&mb).await);
+        assert_eq!(ga.unwrap()[..n], mb[..]);
+        assert_eq!(gb.unwrap()[..n], ma[..]);
     }
-    println!("{:?}\n{:?}", *hc.status.borrow(), *host.status.borrow());
+    let trade = t0.elapsed();
+    let mut turns = 0;
+    for turn in 0..12u8 {
+        let (x, y) = both!(
+            async { let r = a.exchange_choice(turn, 10).await; a.idle(Duration::from_secs(3)).await; r }.await,
+            async { let r = b.exchange_choice(turn + 5, 10).await; b.idle(Duration::from_secs(3)).await; r }.await
+        );
+        if !matches!((x, y), (Ok(x), Ok(y)) if (x, y) == (turn + 5, turn)) {
+            break;
+        }
+        turns += 1;
+    }
+    let s = hc.status.borrow().clone();
+    println!(
+        "relay only: trade data swapped in {:.0}s; battle went {turns}/12 turns; {} bytes, {} late answers rescued, worst {:.0} ms",
+        trade.as_secs_f64(), s.exchanged, s.rescued, s.worst_ms
+    );
 }

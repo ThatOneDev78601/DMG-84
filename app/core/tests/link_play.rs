@@ -30,6 +30,12 @@ struct Internet {
     one_way_ms: u32,
     jitter_ms: u32,
     loss_per_mille: u32,
+    /// Chance per thousand that a packet is held up (a relay server's queue), and for how long.
+    stall_per_mille: u32,
+    stall_ms: u32,
+    /// Packets leave in order, like a relay server's TCP connection.
+    in_order: bool,
+    last_due: Mutex<Instant>,
 }
 
 impl Internet {
@@ -43,6 +49,10 @@ impl Internet {
             one_way_ms,
             jitter_ms,
             loss_per_mille,
+            stall_per_mille: 0,
+            stall_ms: 0,
+            in_order: false,
+            last_due: Mutex::new(Instant::now()),
         };
         (make(btx, arx, seed | 1), make(atx, brx, seed.rotate_left(9) | 1))
     }
@@ -52,10 +62,19 @@ impl Datagrams for Internet {
     fn send(&self, packet: Vec<u8>) -> bool {
         let mut rng = self.rng.lock().unwrap();
         if rng.below(1000) >= self.loss_per_mille {
-            let ms = self.one_way_ms + rng.below(self.jitter_ms + 1);
+            let mut ms = self.one_way_ms + rng.below(self.jitter_ms + 1);
+            if rng.below(1000) < self.stall_per_mille {
+                ms += self.stall_ms / 2 + rng.below(self.stall_ms / 2 + 1);
+            }
+            let mut due = Instant::now() + Duration::from_millis(ms as u64);
+            if self.in_order {
+                let mut last = self.last_due.lock().unwrap();
+                due = due.max(*last);
+                *last = due;
+            }
             let out = self.out.clone();
             tokio::spawn(async move {
-                sleep(Duration::from_millis(ms as u64)).await;
+                tokio::time::sleep_until(due).await;
                 let _ = out.send(packet);
             });
         }
@@ -64,6 +83,32 @@ impl Datagrams for Internet {
     async fn recv(&self) -> Option<Vec<u8>> {
         self.inbox.lock().await.recv().await
     }
+}
+
+/// Run both games side by side. A game that finishes first keeps playing (servicing its link)
+/// until the other one is done too, as a real calculator would.
+macro_rules! both {
+    ($a:ident => $fa:expr, $b:ident => $fb:expr) => {{
+        let (done_a, done_b) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        tokio::join!(
+            async {
+                let r = $fa;
+                done_a.set(true);
+                while !done_b.get() {
+                    $a.idle(Duration::from_millis(20)).await;
+                }
+                r
+            },
+            async {
+                let r = $fb;
+                done_b.set(true);
+                while !done_a.get() {
+                    $b.idle(Duration::from_millis(20)).await;
+                }
+                r
+            },
+        )
+    }};
 }
 
 struct Table {
@@ -84,7 +129,12 @@ fn one_computer() -> Table {
 
 /// One calculator on each of two computers.
 fn two_computers(net: (Internet, Internet)) -> Table {
-    let (host, guest) = (Cable::new(None), Cable::new(None));
+    two_computers_with(net, true)
+}
+
+fn two_computers_with(net: (Internet, Internet), rescue: bool) -> Table {
+    let cable = || if rescue { Cable::new(None) } else { Cable::without_rescue() };
+    let (host, guest) = (cable(), cable());
     let (pa, da) = LinkPort::pair();
     let (pb, db) = LinkPort::pair();
     host.attach(Side::A, pa);
@@ -107,21 +157,21 @@ fn party(seed: u32) -> Vec<u8> {
 async fn enter_room(t: &mut Table, a_waits_ms: u64, b_waits_ms: u64) -> Result<(), Failure> {
     let patience = Duration::from_secs(30);
     let (a, b) = (&mut t.a, &mut t.b);
-    let (ra, rb) = tokio::join!(
-        async {
+    let (ra, rb) = both!(
+        a => async {
             a.idle(Duration::from_millis(a_waits_ms)).await;
             a.find_partner(patience).await
-        },
-        async {
+        }.await,
+        b => async {
             b.idle(Duration::from_millis(b_waits_ms)).await;
             b.find_partner(patience).await
-        },
+        }.await
     );
     ra.and(rb)?;
     for block in 0..3 {
         let n = [10, 444, 200][block as usize];
         let (ma, mb) = (party(11 + block), party(99 + block));
-        let (ga, gb) = tokio::join!(a.exchange_block(&ma[..n]), b.exchange_block(&mb[..n]));
+        let (ga, gb) = both!(a => a.exchange_block(&ma[..n]).await, b => b.exchange_block(&mb[..n]).await);
         assert_eq!(ga?[..n], mb[..n], "A received B's block {block} wrong");
         assert_eq!(gb?[..n], ma[..n], "B received A's block {block} wrong");
     }
@@ -142,19 +192,19 @@ async fn battle(t: &mut Table, turns: u32, grace: u32, rng: &mut Rng) -> Battle 
         let (wa, wb) = (rng.below(4000) as u64, rng.below(4000) as u64);
         // Text and animations between choices, the same on both sides.
         let show = 2500 + rng.below(2000) as u64;
-        let (ra, rb) = tokio::join!(
-            async {
+        let (ra, rb) = both!(
+            a => async {
                 a.idle(Duration::from_millis(wa)).await;
                 let r = a.exchange_choice(ca, grace).await;
                 a.idle(Duration::from_millis(show)).await;
                 r
-            },
-            async {
+            }.await,
+            b => async {
                 b.idle(Duration::from_millis(wb)).await;
                 let r = b.exchange_choice(cb, grace).await;
                 b.idle(Duration::from_millis(show)).await;
                 r
-            },
+            }.await
         );
         match (ra, rb) {
             (Ok(x), Ok(y)) if x == cb && y == ca => {}
@@ -207,6 +257,39 @@ async fn online_trade_and_battle_with_typical_home_internet() {
         let mut t = two_computers(Internet::pair(28, 8, 10, seed * 7919));
         enter_room(&mut t, 0, 3000).await.unwrap();
         assert_eq!(battle(&mut t, 20, CRYSTAL_GRACE, &mut Rng(seed)).await, Battle::Fine);
+    }
+}
+
+async fn trades(one_way: u32, runs: u32, rescue: bool) -> (u32, u64) {
+    let (mut ok, mut rescued) = (0, 0);
+    for seed in 1..=runs {
+        let mut t = two_computers_with(Internet::pair(one_way, one_way / 5, 0, seed * 7717), rescue);
+        ok += u32::from(enter_room(&mut t, 0, 0).await.is_ok());
+        rescued += t.cables.iter().map(|c| c.status.borrow().rescued).sum::<u64>();
+    }
+    (ok, rescued)
+}
+
+/// The calculator gives up on a byte after 300 ms. When the round trip is close to that, the
+/// cable answering late requests from the open announcement keeps trades alive.
+#[tokio::test(start_paused = true)]
+async fn the_cable_keeps_slow_trades_alive() {
+    let (with, rescued) = trades(145, 3, true).await;
+    let (without, _) = trades(145, 3, false).await;
+    println!("~319 ms round trip: {with}/3 trades with the cable's help ({rescued} late answers), {without}/3 without");
+    assert_eq!(with, 3);
+    assert_eq!(without, 0);
+    assert!(rescued > 0);
+}
+
+/// `cargo test -p tiboy-link-core --features sim --release --test link_play rescue_survey -- --ignored --nocapture`
+#[tokio::test(start_paused = true)]
+#[ignore]
+async fn rescue_survey() {
+    for one_way in [115, 130, 145, 160] {
+        let (with, rescued) = trades(one_way, 10, true).await;
+        let (without, _) = trades(one_way, 10, false).await;
+        println!("~{} ms: trades {with}/10 with the cable's help ({rescued} late answers), {without}/10 without", one_way * 2 + one_way / 5);
     }
 }
 
