@@ -1,0 +1,25 @@
+[package]
+name = "tiboy-link-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "USB, save backup and link-cable relay engine for TI-Boy CE calculators"
+
+[features]
+# Simulated calculators, used by the tests and by the app's demo mode.
+sim = []
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs"] }
+nusb = { version = "0.2", features = ["tokio"] }
+iroh = "1.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+sha2 = "0.10"
+argon2 = "0.5"
+rand = "0.9"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

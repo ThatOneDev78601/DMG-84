@@ -10,3 +10,4 @@ __pycache__/
 .vs/
 src/build/
 tools/**/obj/
+app/target/
