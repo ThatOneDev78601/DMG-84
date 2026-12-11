@@ -1,0 +1,349 @@
+Archive member included to satisfy reference by file (symbol)
+
+C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+                              obj/CRYTEST.o (_malloc)
+C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/crt/libcrt.a(indcallhl.o)
+                              obj/crt0.o (__indcallhl)
+C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/libc_os.a(memcpy.ce.o)
+                              C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o) (_memcpy)
+
+Merging object attributes
+
+
+Discarded input sections
+
+ .comment       0x00000000       0xdf obj/CRYTEST.o
+ .note.GNU-stack
+                0x00000000        0x0 obj/CRYTEST.o
+ .init.weak_crt
+                0x00000000       0x10 obj/CRYTEST.o
+ .text          0x00000000        0x0 obj/crt0.o
+ .data          0x00000000        0x0 obj/crt0.o
+ .bss           0x00000000        0x0 obj/crt0.o
+ .text          0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ .data          0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ .bss           0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ .comment       0x00000000       0x70 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ .note.GNU-stack
+                0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ .data          0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/crt/libcrt.a(indcallhl.o)
+ .bss           0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/crt/libcrt.a(indcallhl.o)
+ .data          0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/libc_os.a(memcpy.ce.o)
+ .bss           0x00000000        0x0 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/libc_os.a(memcpy.ce.o)
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+prgm             0x00d1a87f         0x00400000
+bss              0x00d052c6         0x0000ed12
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+                0x00d1a87f                        LOAD_ADDR = 0xd1a87f
+                0x00d052c6                        BSSHEAP_LOW = 0xd052c6
+                0x00d13fd8                        BSSHEAP_HIGH = 0xd13fd8
+                0x00d1a87e                        STACK_HIGH = 0xd1a87e
+                0x00000001                        __TICE__ = 0x1
+                0x00d1a87f                        . = LOAD_ADDR
+
+.header         0x00d1a87f       0x1f
+ *(.header)
+ .header        0x00d1a87f        0x3 obj/crt0.o
+ *(.header.icon)
+ .header.icon   0x00d1a882       0x1c obj/CRYTEST.o
+                0x00d1a887                ___description
+
+.init           0x00d1a89e      0x16c
+ *(.init)
+ .init          0x00d1a89e      0x16c obj/crt0.o
+                0x00d1a89e                __start
+                0x00d1a8fb                __libload_library_USBDRVCE
+                0x00d1a906                _usb_Init
+                0x00d1a90a                _usb_Cleanup
+                0x00d1a90e                _usb_HandleEvents
+                0x00d1a912                _usb_SetDeviceData
+                0x00d1a916                _usb_GetDeviceData
+                0x00d1a91a                _usb_FindDevice
+                0x00d1a91e                _usb_ResetDevice
+                0x00d1a922                _usb_GetDeviceAddress
+                0x00d1a926                _usb_GetConfigurationDescriptorTotalLength
+                0x00d1a92a                _usb_GetDescriptor
+                0x00d1a92e                _usb_GetStringDescriptor
+                0x00d1a932                _usb_SetConfiguration
+                0x00d1a936                _usb_GetDeviceEndpoint
+                0x00d1a93a                _usb_GetRole
+                0x00d1a93e                _usb_ControlTransfer
+                0x00d1a942                _usb_ScheduleTransfer
+                0x00d1a9b1                ___exithl
+                0x00d1a9cf                _exit.sp
+
+.text           0x00d1aa0a      0xc70
+ *(.text.unlikely .text.*_unlikely .text.unlikely.*)
+ *(.text.exit .text.exit.*)
+ *(.text.startup .text.startup.*)
+ *(.text.hot .text.hot.*)
+ *(SORT_BY_NAME(.text.sorted.*))
+ *(.text .stub .text.* .gnu.linkonce.t.*)
+ .text          0x00d1aa0a       0x65 obj/CRYTEST.o
+                0x00d1aa0a                __frameset
+                0x00d1aa18                __frameset0
+                0x00d1aa23                __lcmpu
+                0x00d1aa2b                __lsub
+                0x00d1aa35                __setflag
+                0x00d1aa3f                _clock
+                0x00d1aa4a                _atomic_load_increasing_32
+ .text._link_Init
+                0x00d1aa6f       0x5f obj/CRYTEST.o
+ .text._event_handler
+                0x00d1aace      0x299 obj/CRYTEST.o
+ .text._link_Cleanup
+                0x00d1ad67       0x25 obj/CRYTEST.o
+ .text._link_QueueRead
+                0x00d1ad8c       0x1f obj/CRYTEST.o
+                0x00d1ad8c                _link_QueueRead
+ .text._queue   0x00d1adab       0xd1 obj/CRYTEST.o
+ .text._transfer_handler
+                0x00d1ae7c       0x31 obj/CRYTEST.o
+ .text._link_QueueWrite
+                0x00d1aead       0x1e obj/CRYTEST.o
+                0x00d1aead                _link_QueueWrite
+ .text._link_Poll
+                0x00d1aecb       0x29 obj/CRYTEST.o
+                0x00d1aecb                _link_Poll
+ .text._link_IsHost
+                0x00d1aef4        0xf obj/CRYTEST.o
+                0x00d1aef4                _link_IsHost
+ .text._link_Devices
+                0x00d1af03       0xbd obj/CRYTEST.o
+                0x00d1af03                _link_Devices
+ .text._main    0x00d1afc0      0x2cc obj/CRYTEST.o
+                0x00d1afc0                _main
+ .text._line    0x00d1b28c       0x18 obj/CRYTEST.o
+ .text._frame   0x00d1b2a4       0x49 obj/CRYTEST.o
+ .text._wait_io
+                0x00d1b2ed      0x10f obj/CRYTEST.o
+ .text._check   0x00d1b3fc       0x61 obj/CRYTEST.o
+ .text._malloc  0x00d1b45d       0xc2 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+                0x00d1b45d                _malloc
+ .text._free    0x00d1b51f       0xbd C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+                0x00d1b51f                _free
+ .text._realloc
+                0x00d1b5dc       0x7c C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+                0x00d1b5dc                _realloc
+ .text          0x00d1b658        0x1 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/crt/libcrt.a(indcallhl.o)
+                0x00d1b658                __indcallhl
+ .text          0x00d1b659       0x21 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/libc_os.a(memcpy.ce.o)
+                0x00d1b659                _memcpy
+ *(.gnu.warning)
+
+.rodata         0x00d1b67a      0x125
+ *(.rodata .rodata.* .gnu.linkonce.r.*)
+ .rodata._event_handler
+                0x00d1b67a       0x24 obj/CRYTEST.o
+ .rodata._link_Init.langids_raw
+                0x00d1b69e        0x4 obj/CRYTEST.o
+ .rodata._link_Init.configuration1_raw
+                0x00d1b6a2       0x20 obj/CRYTEST.o
+ .rodata._link_Init.device_raw
+                0x00d1b6c2       0x12 obj/CRYTEST.o
+ .rodata._link_Init.standard
+                0x00d1b6d4        0xd obj/CRYTEST.o
+ *fill*         0x00d1b6e1        0x1 
+ .rodata._key   0x00d1b6e2       0x1c obj/CRYTEST.o
+ .rodata._event_handler.check_setup
+                0x00d1b6fe        0x8 obj/CRYTEST.o
+ .rodata._.str  0x00d1b706       0x13 obj/CRYTEST.o
+ .rodata._.str.1
+                0x00d1b719        0xf obj/CRYTEST.o
+ .rodata._.str.2
+                0x00d1b728       0x15 obj/CRYTEST.o
+ .rodata._.str.3
+                0x00d1b73d        0xe obj/CRYTEST.o
+ .rodata._.str.4
+                0x00d1b74b       0x11 obj/CRYTEST.o
+ .rodata._.str.5
+                0x00d1b75c        0xe obj/CRYTEST.o
+ .rodata._.str.6
+                0x00d1b76a       0x13 obj/CRYTEST.o
+ .rodata.libload
+                0x00d1b77d       0x22 obj/crt0.o
+
+.init_array     0x00d1b79f        0x3
+                0x00d1b79f                        PROVIDE (__init_array_start = .)
+ *(.preinit_array)
+ *(SORT_BY_INIT_PRIORITY(.init_array.*))
+ *(.init_array)
+ .init_array    0x00d1b79f        0x3 obj/CRYTEST.o
+                0x00d1b7a2                        PROVIDE (__init_array_end = .)
+
+.fini_array     0x00d1b7a2        0x3
+                0x00d1b7a2                        PROVIDE (__fini_array_start = .)
+ *(SORT_BY_INIT_PRIORITY(.fini_array.*))
+ *(.fini_array)
+ .fini_array    0x00d1b7a2        0x3 obj/CRYTEST.o
+                0x00d1b7a5                        PROVIDE (__fini_array_end = .)
+                0x00d1b7a5                        ___data_low = .
+
+.data           0x00d1b7a6       0x41
+ *(.data .data.* .gnu.linkonce.d.*)
+ .data._link_Init.strings
+                0x00d1b7a6        0x3 obj/CRYTEST.o
+ .data._link_Init.configurations
+                0x00d1b7a9        0x3 obj/CRYTEST.o
+ .data._check_device_key.check
+                0x00d1b7ac       0x1c obj/CRYTEST.o
+ .data._check_host_key.check
+                0x00d1b7c8       0x1c obj/CRYTEST.o
+ .data._heap_ptr
+                0x00d1b7e4        0x3 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ *(.data1)
+                0x00d1b7e7                        ___runprgm_reloc_start = .
+ *(.runprgm.reloc)
+                0x00d1b7e7                        ___runprgm_reloc_end = .
+                0x00d1b7e7                        ___data_high = .
+                0x00000042                        ___data_len = (___data_high - ___data_low)
+                0x00d052c6                        . = BSSHEAP_LOW
+                0x00d052c6                        ___bss_low = .
+
+.bss            0x00d052c6       0x5a
+ *(.dynbss)
+ *(.bss .bss.* .gnu.linkonce.b.*)
+ .bss._state    0x00d052c6        0x3 obj/CRYTEST.o
+ .bss._link_Devices.no_devices
+                0x00d052c9        0x2 obj/CRYTEST.o
+ .bss._got      0x00d052cb        0x3 obj/CRYTEST.o
+ .bss._peer     0x00d052ce        0x1 obj/CRYTEST.o
+ .bss._rx       0x00d052cf       0x40 obj/CRYTEST.o
+ .bss._tx       0x00d0530f        0x8 obj/CRYTEST.o
+ .bss._sent     0x00d05317        0x3 obj/CRYTEST.o
+ .bss.__alloc_base
+                0x00d0531a        0x6 C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a(allocator_standard.o)
+ *(COMMON)
+                0x00d05320                        ___bss_high = .
+                0x0000005a                        ___bss_len = (___bss_high - ___bss_low)
+                0x00000001                        ASSERT ((. <= BSSHEAP_HIGH), Error: BSS exceed BSSHEAP_HIGH limit)
+                0x00d05320                        ___heap_low = .
+                0x00d13fd8                        . = BSSHEAP_HIGH
+                0x00d13fd8                        ___heap_high = .
+
+.runprgm
+ *(.runprgm.reloc)
+
+.debug_info
+ *(.debug_info .debug_info.*)
+
+.debug_abbrev
+ *(.debug_abbrev .debug_abbrev.*)
+
+.debug_line
+ *(.debug_line .debug_line.*)
+
+.debug_line_str
+ *(.debug_line_str .debug_line_str.*)
+
+.debug_str
+ *(.debug_str .debug_str.*)
+
+.debug_str_offsets
+ *(.debug_str_offsets .debug_str_offsets.*)
+
+.debug_addr
+ *(.debug_addr .debug_addr.*)
+
+.debug_aranges
+ *(.debug_aranges .debug_aranges.*)
+
+.debug_ranges
+ *(.debug_ranges .debug_ranges.*)
+
+.debug_rnglists
+ *(.debug_rnglists .debug_rnglists.*)
+
+.debug_loc
+ *(.debug_loc .debug_loc.*)
+
+.debug_loclists
+ *(.debug_loclists .debug_loclists.*)
+
+.debug_frame
+ *(.debug_frame .debug_frame.*)
+
+.debug_macro
+ *(.debug_macro .debug_macro.*)
+
+.debug_macinfo
+ *(.debug_macinfo .debug_macinfo.*)
+
+.debug_names
+ *(.debug_names .debug_names.*)
+
+.debug_pubnames
+ *(.debug_pubnames .debug_pubnames.*)
+
+.debug_pubtypes
+ *(.debug_pubtypes .debug_pubtypes.*)
+
+.debug_types
+ *(.debug_types .debug_types.*)
+
+.debug_sup
+ *(.debug_sup .debug_sup.*)
+
+.debug_cu_index
+ *(.debug_cu_index .debug_cu_index.*)
+
+.debug_tu_index
+ *(.debug_tu_index .debug_tu_index.*)
+
+.gdb_index
+ *(.gdb_index)
+
+.debug_gdb_scripts
+ *(.debug_gdb_scripts)
+
+.debug_abbrev.dwo
+ *(.debug_abbrev.dwo .debug_abbrev.dwo.*)
+
+.debug_info.dwo
+ *(.debug_info.dwo .debug_info.dwo.*)
+
+.debug_line.dwo
+ *(.debug_line.dwo .debug_line.dwo.*)
+
+.debug_loclists.dwo
+ *(.debug_loclists.dwo .debug_loclists.dwo.*)
+
+.debug_macro.dwo
+ *(.debug_macro.dwo .debug_macro.dwo.*)
+
+.debug_rnglists.dwo
+ *(.debug_rnglists.dwo .debug_rnglists.dwo.*)
+
+.debug_str.dwo
+ *(.debug_str.dwo .debug_str.dwo.*)
+
+.debug_str_offsets.dwo
+ *(.debug_str_offsets.dwo .debug_str_offsets.dwo.*)
+
+.eh_frame
+ *(.eh_frame)
+
+.eh_frame_hdr
+ *(.eh_frame_hdr)
+
+/DISCARD/
+ *(.comment)
+ *(.note*)
+                [!provide]                        PROVIDE (___runprgm_reloc_len = (___runprgm_reloc_end - ___runprgm_reloc_start))
+LOAD obj/CRYTEST.o
+LOAD obj/crt0.o
+START GROUP
+LOAD C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/allocator_standard.a
+LOAD C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/crt/libcrt.a
+LOAD C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/ce/libce.a
+LOAD C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/softfloat/libsoftfloat.a
+LOAD C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libc/libc_os.a
+LOAD C:/Users/masoo/Documents/TIPokemonMods/work/CEdev/lib/libcxx/libcxx.a
+END GROUP
+OUTPUT(bin/CRYTEST.obj elf32-z80)

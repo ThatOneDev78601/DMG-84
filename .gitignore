@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.gb
+*.gbc
+*.sav
+*.lab
+*.lst
+*.exe
+.DS_Store
+.vs/
+src/build/
+tools/**/obj/
