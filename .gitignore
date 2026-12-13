@@ -8,6 +8,7 @@ __pycache__/
 *.exe
 .DS_Store
 .vs/
+.impeccable/
 src/build/
 tools/**/obj/
 app/target/

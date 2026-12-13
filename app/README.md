@@ -1,43 +1,26 @@
-# TI-Boy Link (desktop app)
+# DMG-84 Desktop App (`app/`)
 
-One app for macOS and Windows that replaces both TI Connect CE and `pc/tiboy_relay.py`
-for TIBOYLNK players.
+One app for macOS and Windows (**DMG-84 — Desktop Manager & Gateway for TI-84 Plus CE**) that replaces TI Connect CE and `pc/tiboy_relay.py` for **TI-Boy CE (`TIBOYLNK`)** players.
 
-- **Link on one computer.** Plug in two calculators and they are linked automatically.
-  Four calculators make two separate cables, six make three. A calculator that is
-  unplugged and plugged back in gets its place back.
-- **Link online.** One player hosts a room and sends the 8-letter room code; the other
-  joins with it. Works across the internet, with no server to set up and no ports to open.
-- **Save backups.** Every TI-Boy save on a calculator (`PokemSAV` and the like) is copied to
-  `Documents/TI-Boy Link/Saves` whenever the calculator is plugged in at its home screen.
-  Each backup is read twice and compared, then kept as the exact calculator file (`.8xv`)
-  and as a plain `.sav` that other emulators open. Pokémon Crystal backups show the
-  trainer, ID, badges and play time. Restore any backup, or import a `.sav` from another
-  emulator. Before anything replaces a save, the current one is backed up and the result
-  is read back to check it.
-- **Files.** Send `.8xp`, `.8xv`, `.8xg` and other variable files (button or drag and drop),
-  copy files from the calculator to the computer, and install the three TIBOYLNK files
-  with one button.
+- **Link on one computer.** Plug in two or more TI-84 Plus CE / TI-83 Premium CE calculators and they pair automatically (`4` calculators make two separate cables, `6` make three). Unplugging and replugging preserves each calculator's cable slot.
+- **Link online.** Host an 8-letter room code (`ABCD-EFGH`) or join a friend's room over [iroh](https://iroh.computer) encrypted QUIC with recent rooms, lobby chat, ready pings, optional audio chimes, and live RTT/relay quality indicators.
+- **Setup Wizard.** Detects connected TI-OS versions, installs the right `arTIfiCE` target (`v2.1` for OS `5.5–5.8.4` or `v3` staged payload for OS `5.8.5`), helps clear Archive space if needed, converts a `.gbc` Pokémon Crystal ROM into TI-Boy AppVars, and installs `TIBOYLNK`, `TIBoyLnk`, and `USBDRVCE`.
+- **Save backups, Crystal Inspector & RTC Sync.** Automatically copies saves to `Documents/TI-Boy Link/Saves` (read twice and verified) as both `.8xv` and standard `.sav` files. Displays live & backed-up Pokémon Crystal Trainer Cards, diffs snapshots, syncs the 48-byte MBC3 RTC clock on import/restore, and offers an ask-once prompt to adopt your Crystal trainer name online.
+- **Builds manager.** Snapshot calculator states (apps/programs/ROMs/saves) and switch cleanly between setups such as different games or math programs with storage estimates and automatic save backup.
+- **Batch file transfer & GitHub updates.** Search, sort, multi-download, or multi-delete calculator variables, drag-and-drop files onto the window, and check/download new GitHub Releases right inside the app.
 
 ## Using it
 
-1. Install the app (`.dmg` on Mac, `.exe` on Windows). Quit TI Connect CE: only one
-   program can use a calculator at a time.
-2. **Windows only:** the calculator needs Windows' USB driver for it. Installing
-   TI Connect CE once provides it. The app says so if the driver is missing.
-3. On each calculator, start TIBOYLNK, load the game, press CLEAR, then
-   **Link Cable → Connect Link Cable**. The LINK tab shows both calculators and the
-   cable between them. Head to the Cable Club when both say "Crystal peer ready".
-4. Online: one player presses **HOST A ROOM**, the other types the code and presses
-   **JOIN**. Each player connects their own calculator as in step 3.
+1. Install DMG-84 (`.dmg` on Mac, `.exe` on Windows). Close **TI Connect CE**: only one program can access a calculator at a time.
+2. **Windows only:** Windows needs TI's WinUSB driver (`needsDriver` prompt appears if missing; installing TI Connect CE once provides it).
+3. On each calculator, launch `TIBOYLNK`, load the game, press `CLEAR`, then **Link Cable → Connect Link Cable**. Head to the Cable Club when both calculators report `Crystal peer ready`.
+4. Online: one player clicks **HOST A ROOM** and shares the room code; the other enters it and clicks **JOIN**.
 
-The macOS build is not notarized by Apple. The first time, right-click the app and
-choose Open.
+macOS builds are ad-hoc signed (`signingIdentity: "-"`); right-click the app and choose **Open** the first time.
 
-## How fast does an online connection need to be?
+## Latency Characteristics
 
-Measured with simulated calculators that follow TIBOYLNK link-rev16's rules and run
-Pokémon Crystal's own link routines (`core/tests/link_play.rs`, 10 sessions per row):
+Measured against simulated calculators following `TIBOYLNK` `link-rev16` rules and Pokémon Crystal's serial routines (`core/tests/link_play.rs`, 10 sessions per row):
 
 | Round trip | Trades | 20-turn battles |
 |---|---|---|
@@ -45,75 +28,41 @@ Pokémon Crystal's own link routines (`core/tests/link_play.rs`, 10 sessions per
 | ~220 ms | 8–9/10 | 0–1/10 |
 | 260–310 ms | 10/10 | 0/10 |
 
-Most connections inside one country are well under 100 ms. The app shows the round
-trip and what it means while you play.
+TIBOYLNK times out a byte after 3 retries of 100 ms, and Crystal battles commit moves only within ~10 frames (~167 ms) of seeing the peer's move. When P2P hole-punching falls back to a public iroh relay, DMG-84 warns that battles may drop while trades generally succeed.
 
-Two limits come from the calculator and the game, not the app:
+## Architecture
 
-- TIBOYLNK gives up on a byte after 3 tries of 100 ms and ends the session with a link
-  error.
-- In battles, Crystal shows its move to the other game for only 10 frames (about 167 ms)
-  after it has seen the other move. A delay longer than that makes the two games pick
-  different moves.
-
-When neither computer's network allows a direct connection, traffic goes through one of
-iroh's relay servers. Measured on the real network, a relay server sometimes holds data
-for 150–700 ms. Trades usually survive that and battles usually do not, so the app warns
-about it.
-
-## How it works
-
-`core/` is a Rust library with no user interface, and `src-tauri/` + `ui/` is the
-window (Tauri 2, plain HTML/CSS/JS).
+`core/` is the Rust backend engine, and `src-tauri/` + `ui/` host the Tauri 2 window (plain HTML/CSS/JS with no Node bundler needed):
 
 | File | What it does |
 |---|---|
-| `core/src/frame.rs` | The 16-byte `TBL1` frame from `src/link_ram.asm`. |
-| `core/src/cable.rs` | A virtual link cable with two ends. Passes frames through untouched, remembers a calculator's one-time "ready" announcement until the other end exists, and counts traffic. |
-| `core/src/usb.rs` | Finds calculators with `nusb`. A calculator in TIBOYLNK identifies itself as `TIBoyLink`; the OS caches that name, so TI-OS calculators are never sent anything they do not expect. |
-| `core/src/online.rs` | Online rooms over [iroh](https://iroh.computer) (encrypted QUIC, direct when possible). The room code is stretched with Argon2 into the host's network key and a password, so the guest can find the host, check it is the real host, and prove it has the code. |
-| `core/src/arq.rs` | Sends frames as datagrams, repeating anything unconfirmed every 25 ms, so a lost packet costs 25 ms instead of a stream's growing retransmission timer. |
-| `core/src/dusb.rs` | TI's USB file protocol, following the message layouts proven on hardware by `pc/dusb_tool.py`. |
-| `core/src/save.rs`, `backup.rs` | TI-Boy's save format (raw or LZF) and the backup library. Crystal offsets come from PKHeX. |
-| `core/src/engine.rs` | Ties it together and publishes one snapshot for the window. |
-| `core/src/sim.rs`, `demo.rs` | Simulated calculators for tests and for demo mode. |
-
-One more behaviour in `cable.rs`: when a calculator's request has waited nearly 300 ms, the
-cable answers it with the byte the other calculator already announced, instead of letting
-the session end in a link error. The request still reaches the other calculator.
+| `core/src/frame.rs` | 16-byte `TBL1` frame codec matching `src/link_ram.asm` |
+| `core/src/cable.rs` | Virtual link cable matching calculator ends and rescuing near-timeout frames |
+| `core/src/usb.rs` | `nusb` USB device scanner (`0x0451:[0xE008, 0xE001]`, `TIBoyLink` link mode detection) |
+| `core/src/dusb.rs` | TI DUSB variable transfer, OS/hardware info, and Archive deletion |
+| `core/src/online.rs` | Encrypted iroh QUIC rooms, Argon2 room keys, and lobby chat/pings |
+| `core/src/arq.rs` | Low-latency UDP-style datagram ARQ over QUIC for link frames |
+| `core/src/save.rs`, `save/` | TI-Boy LZF/raw `.8xv` ↔ `.sav` conversion, Crystal Trainer/Pokedex/gender/RTC inspection |
+| `core/src/backup.rs` | Verified backup library and `.sav`/`.8xv` import/export |
+| `core/src/crystal_rom.rs` | In-app Pokémon Crystal `.gbc` ROM converter (`AppVar` chunk packer) |
+| `core/src/engine/setup.rs` | OS-aware `arTIfiCE v2.1`/`v3` + ROM + bundle setup planner |
+| `core/src/engine/builds.rs` | Calculator software profile snapshot, diff preview, and swapper |
+| `core/src/update.rs` | `ThatOneDev78601/DMG-84` GitHub Releases checker & verified installer downloader |
+| `core/src/engine.rs` | Coordinates USB, link cables, online rooms, backups, builds, setup, and `Snapshot` updates |
+| `core/src/sim.rs`, `demo.rs` | Simulated calculators for automated tests and `TIBOY_LINK_DEMO=1` demo mode |
 
 ## Building and testing
 
-Needs Rust (`rustup`) and, for the installers, `cargo install tauri-cli --version "^2.13"`.
+Needs Rust (`rustup`) and `cargo install tauri-cli --version "^2.13"`:
 
 ```sh
 cd app
-cargo test -p tiboy-link-core --features sim          # everything with simulated calculators
-cargo test -p tiboy-link-core --features sim -- --ignored --nocapture   # also uses the real internet
-TIBOY_LINK_DEMO=1 cargo run -p tiboy-link --features demo   # the app with pretend calculators
-cargo tauri build                                       # installer for this computer
+cargo test --locked -p tiboy-link-core --features sim
+cargo test --locked -p tiboy-link-core --features sim -- --ignored --nocapture   # real internet tests
+TIBOY_LINK_DEMO=1 cargo run -p tiboy-link --features demo
+cargo tauri build
 ```
 
-Opening `ui/index.html#local` (or `#online`, `#relay`, `#files`, `#saves`, `#empty`) from a
-local web server shows the interface with sample data.
+Opening `ui/index.html#local` (`#online`, `#relay`, `#files`, `#saves`, `#empty`) from a local static web server previews the UI with sample data (`ui/mock.js`).
 
-`ci/github-actions.yml` is a GitHub Actions workflow that runs the tests on macOS and Windows
-and builds both installers; pushing a tag such as `app-v0.1.0` attaches them to a draft
-release. To turn it on, copy it to `.github/workflows/app.yml` in the repository (GitHub only
-accepts workflow files from a token with the `workflow` scope, or through its website).
-
-## Not yet tested on real calculators
-
-Everything above was tested against simulated calculators and the real internet, and the
-file protocol against a strict simulated TI-OS. None of it has run on a physical TI-84
-Plus CE yet, and the Windows version has not been built yet (that happens in the workflow above). The first hardware checks
-should be:
-
-1. Plug in one calculator at the home screen: it should appear on the FILES tab with its
-   OS version, and its saves should appear on the SAVES tab.
-2. Install the TIBOYLNK files from the FILES tab and check that TIBOYLNK starts.
-3. Two calculators in Link Cable mode: a trade, then a battle, as with `tiboy_relay.py`.
-4. The same over the internet between two computers.
-
-The session's link traffic is written to `link-log.txt` in the app's data folder
-(LOG tab → OPEN FULL LINK LOG), in the same style as `tiboy_relay.py`'s output.
+[`.github/workflows/app.yml`](../.github/workflows/app.yml) runs `cargo test` on macOS and Windows and builds universal `.dmg` + NSIS `.exe` installers on `app-v*` tags.

@@ -1,8 +1,6 @@
-# Tests the desktop app on macOS and Windows, and builds the installers.
-# To turn it on, copy this file to .github/workflows/app.yml (pushing workflow files needs a
-# GitHub token with the "workflow" scope, or add it through the GitHub website).
-# Push a tag like app-v0.1.0 to publish them as a draft GitHub release.
-name: Desktop app
+# Tests DMG-84 on macOS and Windows, and builds installers on app-v* tags.
+# Canonical workflow lives at .github/workflows/app.yml.
+name: DMG-84 Desktop App
 
 on:
   push:
@@ -33,7 +31,7 @@ jobs:
         with:
           workspaces: app
       - name: Tests with simulated calculators
-        run: cargo test -p tiboy-link-core --features sim --release
+        run: cargo test --locked -p tiboy-link-core --features sim --release
 
   build:
     needs: test
@@ -67,7 +65,7 @@ jobs:
         run: cargo tauri build ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         with:
-          name: TI-Boy-Link-${{ runner.os }}
+          name: DMG-84-${{ runner.os }}
           path: ${{ matrix.files }}
           if-no-files-found: error
       - name: Attach to a draft release
@@ -75,4 +73,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          generate_release_notes: true
           files: ${{ matrix.files }}

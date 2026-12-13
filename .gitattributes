@@ -1,1 +1,8 @@
 *.bin binary
+*.8xp binary
+*.8xv binary
+*.png binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+*.ttf binary
