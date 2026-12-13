@@ -27,7 +27,8 @@ Based on [ElliotSoftaren/tiboyce-link](https://github.com/ElliotSoftaren/tiboyce
 
 ## Quick Start
 
-1. **Install DMG-84** from [Releases](https://github.com/ThatOneDev78601/DMG-84/releases) (Windows `.exe` installer or macOS `.dmg`—on macOS right-click → **Open** the first time since builds are not Apple-notarized).
+1. **Install DMG-84** from [Releases](https://github.com/ThatOneDev78601/DMG-84/releases) (Windows `.exe` installer or macOS `.dmg`).
+   - **macOS first launch:** builds are not Apple-notarized, so macOS blocks the first open. On **macOS 15 Sequoia and newer**, open DMG-84 once, click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway** (right-click → **Open** no longer skips this on macOS 15). On macOS 14 and older, right-click the app → **Open**. Terminal alternative: `xattr -dr com.apple.quarantine /Applications/DMG-84.app`.
    - **Windows driver note:** Close **TI Connect CE** whenever using DMG-84 so both apps don't fight for USB access. If Windows reports a missing driver on a fresh PC, installing TI Connect CE once provides TI's WinUSB driver.
 2. **Set up your calculator:** Open **FILES → Run setup** (or follow the first-run wizard) with your calculator plugged in at the TI-OS home screen.
 3. **Play together:**

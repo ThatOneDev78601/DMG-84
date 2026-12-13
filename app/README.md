@@ -16,7 +16,7 @@ One app for macOS and Windows (**DMG-84 — Desktop Manager & Gateway for TI-84 
 3. On each calculator, launch `TIBOYLNK`, load the game, press `CLEAR`, then **Link Cable → Connect Link Cable**. Head to the Cable Club when both calculators report `Crystal peer ready`.
 4. Online: one player clicks **HOST A ROOM** and shares the room code; the other enters it and clicks **JOIN**.
 
-macOS builds are ad-hoc signed (`signingIdentity: "-"`); right-click the app and choose **Open** the first time.
+macOS builds are ad-hoc signed (`signingIdentity: "-"`) and not notarized, so Gatekeeper blocks the first launch. On macOS 15 and newer: open the app once, click **Done**, then **System Settings → Privacy & Security → Open Anyway**. On macOS 14 and older: right-click the app and choose **Open**. Or run `xattr -dr com.apple.quarantine /Applications/DMG-84.app`.
 
 ## Latency Characteristics
 
