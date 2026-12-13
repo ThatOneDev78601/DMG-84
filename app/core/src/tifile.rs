@@ -5,6 +5,7 @@ use crate::{Error, Result};
 pub const TYPE_PROGRAM: u8 = 0x05;
 pub const TYPE_PROTECTED_PROGRAM: u8 = 0x06;
 pub const TYPE_APPVAR: u8 = 0x15;
+pub const TYPE_APP: u8 = 0x24;
 
 const SIGNATURE: &[u8; 8] = b"**TI83F*";
 const HEADER_LEN: usize = 55;
@@ -72,7 +73,7 @@ pub fn type_label(kind: u8) -> &'static str {
         TYPE_APPVAR => "AppVar",
         0x17 => "Group",
         0x1A => "Image",
-        0x24 => "App",
+        TYPE_APP => "App",
         _ => "Other",
     }
 }
@@ -185,18 +186,25 @@ mod tests {
     const LAUNCHER: &[u8] = include_bytes!("../../../release/TIBOYLNK.8xp");
     const EMULATOR: &[u8] = include_bytes!("../../../release/TIBoyLnk.8xv");
     const USBDRV: &[u8] = include_bytes!("../../../release/usbdrvce.8xv");
+    const ARTIFICE_V2_1: &[u8] = include_bytes!("../../../release/artifice/arTIfiCE_v2.1.8xp");
+    const ARTIFICE_V3_PRGM: &[u8] = include_bytes!("../../../release/artifice/v3/arTIfiCE.8xp");
+    const ARTIFICE_V3_TRIGGER: &[u8] = include_bytes!("../../../release/artifice/v3/INEQUVAR.8xv");
 
     #[test]
     fn reads_the_release_files() {
-        for (raw, name, kind) in [
-            (LAUNCHER, "TIBOYLNK", TYPE_PROTECTED_PROGRAM),
-            (EMULATOR, "TIBoyLnk", TYPE_APPVAR),
-            (USBDRV, "USBDRVCE", TYPE_APPVAR),
+        for (raw, name, kind, archived) in [
+            (LAUNCHER, "TIBOYLNK", TYPE_PROTECTED_PROGRAM, false),
+            (EMULATOR, "TIBoyLnk", TYPE_APPVAR, false),
+            (USBDRV, "USBDRVCE", TYPE_APPVAR, true),
+            (ARTIFICE_V2_1, "A", TYPE_PROGRAM, true),
+            (ARTIFICE_V3_PRGM, "PPPP", TYPE_PROGRAM, false),
+            (ARTIFICE_V3_TRIGGER, "INEQUVAR", TYPE_APPVAR, false),
         ] {
             let vars = parse(raw).unwrap();
             assert_eq!(vars.len(), 1);
             assert_eq!(vars[0].display_name(), name);
             assert_eq!(vars[0].kind, kind);
+            assert_eq!(vars[0].archived, archived);
             assert_eq!(vars[0].body().unwrap().len() + 2, vars[0].data.len());
         }
     }

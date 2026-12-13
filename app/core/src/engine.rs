@@ -4,21 +4,28 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify};
 
-use crate::backup::{self, is_save, Backup, Library};
+use crate::backup::{self, is_save, Backup, BackupCalculator, Library};
 use crate::cable::{Cable, CableStatus, Side};
 use crate::dusb::{Dusb, Entry};
-use crate::online::{self, OnlineStatus, Phase, Role, RoomCode, Session};
+use crate::online::{self, LobbyKind, OnlineStatus, Phase, Role, RoomCode, Session};
 use crate::tifile::{self, Variable};
+use crate::update::{self, UpdateStatus, UpdateView};
 use crate::usb::{AnyPipe, Found, Mode, Source};
 use crate::{save, Error, Result};
 
+mod setup;
+mod builds;
+pub use builds::{BuildOptions, BuildSummary, SwitchPreview};
+pub use setup::{ArtificePlan, ArtificeStatus, ArtificeTarget, SetupPlan};
+
 const SCAN_EVERY: Duration = Duration::from_millis(700);
 const LOG_LINES: usize = 200;
+const RECENT_ROOM_LIMIT: usize = 5;
 
 /// The three files a calculator needs for link play, built into the app.
 const BUNDLE: [(&str, &[u8]); 3] = [
@@ -27,18 +34,44 @@ const BUNDLE: [(&str, &[u8]); 3] = [
     ("USBDRVCE", include_bytes!("../../../release/usbdrvce.8xv")),
 ];
 
+const ARTIFICE_V2_1: &[u8] = include_bytes!("../../../release/artifice/arTIfiCE_v2.1.8xp");
+const ARTIFICE_V3_PRGM: &[u8] = include_bytes!("../../../release/artifice/v3/arTIfiCE.8xp");
+const ARTIFICE_V3_TRIGGER: &[u8] = include_bytes!("../../../release/artifice/v3/INEQUVAR.8xv");
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub name: String,
+    pub setup_seen: bool,
     /// Copy saves to the library whenever a calculator is plugged in at the home screen.
     pub auto_backup: bool,
+    #[serde(default)]
+    pub recent_rooms: Vec<RecentRoom>,
+    #[serde(default)]
+    pub sound_chime: bool,
+    #[serde(default)]
+    pub name_prompted: bool,
+    #[serde(default)]
+    pub skipped_update: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { name: "PLAYER".into(), auto_backup: true }
+        Settings {
+            name: "PLAYER".into(), auto_backup: true, setup_seen: false,
+            recent_rooms: vec![], sound_chime: false, name_prompted: false,
+            skipped_update: None,
+        }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentRoom {
+    pub code: String,
+    pub role: Role,
+    pub friend: Option<String>,
+    pub last_used: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -51,6 +84,12 @@ pub struct FileView {
     pub size: usize,
     pub archived: bool,
     pub is_save: bool,
+    pub build_eligible: bool,
+    pub delete_key: Option<String>,
+}
+
+fn delete_key(session: &str, entry: &Entry) -> String {
+    format!("{session}:{:02x}:{:02x?}", entry.kind, entry.name)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -59,6 +98,12 @@ pub struct Job {
     pub label: String,
     pub done: usize,
     pub total: usize,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct BackupSummary {
+    pub created: usize,
+    pub blank: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -70,18 +115,31 @@ pub enum Bundle {
     Installed,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveSave {
+    pub save_name: String,
+    pub sha256: String,
+    pub size: usize,
+    pub blank: bool,
+    pub trainer: Option<save::Trainer>,
+    pub rtc: Option<save::RtcInfo>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalcView {
     pub port: String,
+    pub device_id: Option<String>,
     pub link_mode: bool,
     pub needs_driver: bool,
     pub model: Option<String>,
     pub os: Option<String>,
-    pub free_ram: u64,
-    pub free_archive: u64,
+    pub free_ram: Option<u64>,
+    pub free_archive: Option<u64>,
     pub bundle: Option<Bundle>,
     pub files: Vec<FileView>,
+    pub active_saves: Vec<ActiveSave>,
     pub job: Option<Job>,
     pub error: Option<String>,
     /// Where this calculator is plugged in: a local cable end, or the online room.
@@ -116,6 +174,7 @@ pub struct Snapshot {
     pub settings: Settings,
     pub log: Vec<String>,
     pub usb_error: Option<String>,
+    pub update: UpdateView,
 }
 
 #[derive(Clone)]
@@ -149,15 +208,18 @@ struct State {
     log: VecDeque<String>,
     usb_error: Option<String>,
     backups: Vec<Backup>,
+    update: UpdateView,
 }
 
 struct Inner {
     source: Source,
+    runtime: tokio::runtime::Handle,
     library: Library,
     settings_path: PathBuf,
     state: Mutex<State>,
     changed: Notify,
     trace: mpsc::UnboundedSender<String>,
+    update_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -169,14 +231,16 @@ impl Engine {
         std::fs::create_dir_all(data_dir)?;
         let library = Library::open(library_dir)?;
         let settings_path = data_dir.join("settings.json");
-        let settings = std::fs::read(&settings_path)
+        let mut settings: Settings = std::fs::read(&settings_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        settings.recent_rooms.truncate(RECENT_ROOM_LIMIT);
         let (trace, trace_rx) = mpsc::unbounded_channel();
         tokio::spawn(write_trace(data_dir.join("link-log.txt"), trace_rx));
         let engine = Engine(Arc::new(Inner {
             source,
+            runtime: tokio::runtime::Handle::current(),
             state: Mutex::new(State {
                 calcs: BTreeMap::new(),
                 cables: vec![],
@@ -185,11 +249,13 @@ impl Engine {
                 log: VecDeque::new(),
                 usb_error: None,
                 backups: library.list(),
+                update: UpdateView::default(),
             }),
             library,
             settings_path,
             changed: Notify::new(),
             trace,
+            update_lock: tokio::sync::Mutex::new(()),
         }));
         tokio::spawn(engine.clone().watch_usb());
         Ok(engine)
@@ -259,6 +325,7 @@ impl Engine {
             settings: s.settings.clone(),
             log: s.log.iter().cloned().collect(),
             usb_error: s.usb_error.clone(),
+            update: s.update.clone(),
         }
     }
 
@@ -308,7 +375,10 @@ impl Engine {
             }
         }
         for f in found {
-            if self.state().calcs.contains_key(&f.port) {
+            if let Some(c) = self.state().calcs.get_mut(&f.port) {
+                // Retry with the latest USB path even if Windows reused the address.
+                c.view.needs_driver = f.needs_driver;
+                c.found = f;
                 continue;
             }
             let port = f.port.clone();
@@ -320,14 +390,16 @@ impl Engine {
             let calc = Calc {
                 view: CalcView {
                     port: port.clone(),
+                    device_id: None,
                     link_mode: f.mode == Mode::Link,
                     needs_driver: f.needs_driver,
                     model: None,
                     os: None,
-                    free_ram: 0,
-                    free_archive: 0,
+                    free_ram: None,
+                    free_archive: None,
                     bundle: None,
                     files: vec![],
+                    active_saves: vec![],
                     job: None,
                     error: None,
                     plugged: None,
@@ -434,19 +506,28 @@ impl Engine {
         self.open_room(Role::Host, RoomCode::random());
     }
 
+    pub fn host_code(&self, code: &str) -> Result<()> {
+        self.open_room(Role::Host, RoomCode::parse(code)?);
+        Ok(())
+    }
+
     pub fn join(&self, code: &str) -> Result<()> {
         self.open_room(Role::Guest, RoomCode::parse(code)?);
         Ok(())
     }
 
     fn open_room(&self, role: Role, code: RoomCode) {
+        // Desktop commands can run on the UI thread, outside Tokio.
+        let _runtime = self.0.runtime.enter();
         self.leave();
         self.log(match role {
             Role::Host => "Opened an online room",
             Role::Guest => "Joining an online room",
         });
-        self.edit(|s| {
+        let code_text = code.to_string();
+        let mut status = self.edit(|s| {
             let session = online::start(role, code, s.settings.name.clone());
+            let status = session.status.clone();
             let cable = Cable::new(Some(self.0.trace.clone()));
             let my_side = if role == Role::Host { Side::A } else { Side::B };
             s.online = Some(OnlineRoom { session, cable, my_side });
@@ -461,7 +542,55 @@ impl Engine {
                     }
                 }
             }
+            status
         });
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let mut recorded = 0;
+            loop {
+                let (connected, id, friend) = {
+                    let current = status.borrow_and_update();
+                    (current.phase == Phase::Connected, current.connection_id, current.friend.clone())
+                };
+                if connected && id != recorded {
+                    recorded = id;
+                    let result = engine.edit(|s| {
+                        if !s.online.as_ref().is_some_and(|room| room.session.status.same_channel(&status)) {
+                            return Ok(());
+                        }
+                        let mut settings = s.settings.clone();
+                        settings.recent_rooms.retain(|r| r.code != code_text || r.role != role);
+                        settings.recent_rooms.insert(0, RecentRoom {
+                            code: code_text.clone(), role, friend,
+                            last_used: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+                        });
+                        settings.recent_rooms.truncate(RECENT_ROOM_LIMIT);
+                        engine.persist_settings(s, settings)
+                    });
+                    if result.is_err() {
+                        engine.log("Could not save the recent room");
+                    }
+                }
+                if status.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub fn remove_recent_room(&self, code: &str, role: Role) -> Result<()> {
+        let code = RoomCode::parse(code)?.to_string();
+        self.edit(|s| {
+            let mut settings = s.settings.clone();
+            settings.recent_rooms.retain(|r| r.code != code || r.role != role);
+            self.persist_settings(s, settings)
+        })
+    }
+
+    pub fn send_online_message(&self, kind: LobbyKind, text: &str) -> Result<()> {
+        self.state().online.as_ref()
+            .ok_or_else(|| Error::Online("Join a room to send a message.".into()))?
+            .session.send_message(kind, text)
     }
 
     pub fn leave(&self) {
@@ -522,53 +651,101 @@ impl Engine {
     async fn read_details(&self, port: &str, dusb: &mut Dusb<AnyPipe>) -> Result<Vec<Entry>> {
         let info = dusb.info().await?;
         let entries = dusb.list().await?;
-        let files = entries.iter().enumerate().map(|(index, e)| FileView {
-            index,
-            name: e.display_name(),
-            kind: tifile::type_label(e.kind),
-            size: e.size,
-            archived: e.archived,
-            is_save: is_save(e),
-        });
-        let files: Vec<_> = files.collect();
-        self.edit_calc(port, |c| {
-            c.view.model =
-                Some(if info.python { "TI-84 Plus CE Python" } else { "TI-84 Plus CE" }.into());
-            c.view.os = Some(info.os);
-            c.view.free_ram = info.free_ram;
-            c.view.free_archive = info.free_archive;
-            c.view.bundle = Some(bundle_state(&entries));
-            c.view.files = files;
-            c.entries = entries.clone();
-        });
+        let free_ram = read_free_ram(dusb, info.free_ram).await;
+        self.apply_details(port, &info, free_ram, &entries);
         Ok(entries)
     }
 
+    fn apply_details(&self, port: &str, info: &crate::dusb::Info, free_ram: Option<u64>, entries: &[Entry]) {
+        self.edit_calc(port, |c| {
+            c.view.device_id = info.device_id.clone();
+            c.view.model =
+                Some(if info.python { "TI-84 Plus CE Python" } else { "TI-84 Plus CE" }.into());
+            c.view.os = Some(info.os.clone());
+            c.view.free_ram = free_ram;
+            c.view.free_archive = info.free_archive;
+            c.view.bundle = Some(bundle_state(entries));
+            c.view.files = entries.iter().enumerate().map(|(index, e)| FileView {
+                index,
+                name: e.display_name(),
+                kind: tifile::type_label(e.kind),
+                size: e.size,
+                archived: e.archived,
+                is_save: is_save(e),
+                build_eligible: builds::eligible(e),
+                delete_key: (!e.name.is_empty()).then(|| delete_key(&c.found.session, e)),
+            }).collect();
+            c.view.active_saves.retain(|s| entries.iter().any(|e| is_save(e) && e.display_name() == s.save_name));
+            c.entries = entries.to_vec();
+        });
+    }
+
+    fn set_active_saves(&self, port: &str, active: Vec<ActiveSave>) {
+        self.edit_calc(port, |c| c.view.active_saves = active);
+    }
+
+    fn upsert_active_save(&self, port: &str, var: &Variable) {
+        let Some(active) = summarize_active_save(var) else { return };
+        self.edit_calc(port, |c| {
+            if let Some(slot) = c.view.active_saves.iter_mut().find(|s| s.save_name == active.save_name) {
+                *slot = active;
+            } else {
+                c.view.active_saves.push(active);
+            }
+        });
+    }
+
+    fn backup_calculator(&self, port: &str) -> Option<BackupCalculator> {
+        let state = self.state();
+        let view = &state.calcs.get(port)?.view;
+        Some(BackupCalculator { id: view.device_id.clone()?, model: view.model.clone()? })
+    }
+
     pub async fn refresh(&self, port: &str) -> Result<()> {
-        self.job(port, "Reading calculator", async |dusb, _| {
-            self.read_details(port, dusb).await.map(|_| ())
+        self.job(port, "Reading calculator", async |dusb, report| {
+            let entries = self.read_details(port, dusb).await?;
+            let known: Vec<String> = {
+                let s = self.state();
+                s.calcs.get(port).map(|c| c.view.active_saves.iter().map(|a| a.save_name.clone()).collect()).unwrap_or_default()
+            };
+            for entry in entries.iter().filter(|e| is_save(e) && !known.contains(&e.display_name())) {
+                if let Ok(var) = backup::read_save(dusb, entry, &mut report.progress()).await {
+                    self.upsert_active_save(port, &var);
+                }
+            }
+            Ok(())
         })
         .await
     }
 
-    /// Copy every TI-Boy save on the calculator into the library. Returns how many are new.
-    pub async fn backup(&self, port: &str) -> Result<usize> {
+    /// Copy initialized TI-Boy saves into the library.
+    pub async fn backup(&self, port: &str) -> Result<BackupSummary> {
         self.job(port, "Reading calculator", async |dusb, report| {
             let entries = self.read_details(port, dusb).await?;
-            let mut new = 0;
+            let calculator = self.backup_calculator(port);
+            let mut summary = BackupSummary::default();
+            let mut active = Vec::new();
             for entry in entries.iter().filter(|e| is_save(e)) {
                 report.label(&format!("Backing up {}", entry.display_name()));
                 let var = backup::read_save(dusb, entry, &mut report.progress()).await?;
-                let (b, is_new) = self.0.library.add(&var, "backup")?;
-                new += usize::from(is_new);
+                if let Some(item) = summarize_active_save(&var) {
+                    active.push(item);
+                }
+                let Some((b, is_new)) = self.0.library.add(&var, "backup", calculator.as_ref())? else {
+                    summary.blank += 1;
+                    self.log(format!("Skipped blank save {}", entry.display_name()));
+                    continue;
+                };
+                summary.created += usize::from(is_new);
                 let who = b.trainer.map(|t| format!(" ({})", t.name)).unwrap_or_default();
                 self.log(match is_new {
                     true => format!("Backed up {}{who}", b.save_name),
                     false => format!("{}{who} has not changed since the last backup", b.save_name),
                 });
             }
+            self.set_active_saves(port, active);
             self.reload_backups();
-            Ok(new)
+            Ok(summary)
         })
         .await
     }
@@ -578,13 +755,77 @@ impl Engine {
         self.edit(|s| s.backups = list);
     }
 
+    pub fn note_backup(&self, id: &str, note: Option<String>) -> Result<()> {
+        self.0.library.set_note(id, note)?;
+        self.reload_backups();
+        Ok(())
+    }
+
+    pub fn delete_backup(&self, id: &str) -> Result<()> {
+        let result = self.0.library.delete(id);
+        self.reload_backups();
+        result
+    }
+
+    pub fn inspect_backup(&self, id: &str) -> Result<save::CrystalDetails> {
+        let var = self.0.library.load(id)?;
+        inspect_save_var(&var)
+    }
+
+    pub async fn inspect_active_save(&self, port: &str, save_name: &str) -> Result<save::CrystalDetails> {
+        let var = self.job(port, &format!("Reading {save_name}"), async |dusb, report| {
+            let entries = dusb.list().await?;
+            let entry = entries.iter().find(|e| is_save(e) && e.display_name() == save_name)
+                .ok_or_else(|| Error::Save(format!("{save_name} is not on this calculator")))?;
+            let var = backup::read_save(dusb, entry, &mut report.progress()).await?;
+            self.upsert_active_save(port, &var);
+            Ok(var)
+        }).await?;
+        inspect_save_var(&var)
+    }
+
+    pub fn diff_backups(&self, a_id: &str, b_id: &str) -> Result<save::CrystalDiff> {
+        let before = self.inspect_backup(a_id)?;
+        let after = self.inspect_backup(b_id)?;
+        Ok(save::CrystalDiff::between(&before, &after))
+    }
+
     pub async fn restore(&self, port: &str, backup_id: &str) -> Result<()> {
-        let var = self.0.library.load(backup_id)?;
+        self.restore_with(port, backup_id, false, None).await
+    }
+
+    pub async fn restore_with(
+        &self,
+        port: &str,
+        backup_id: &str,
+        sync_clock: bool,
+        tz_offset_secs: Option<i32>,
+    ) -> Result<()> {
+        let mut var = self.0.library.load(backup_id)?;
+        if sync_clock {
+            let mut raw = save::unpack(var.body()?)?;
+            if self.maybe_sync_clock(&mut raw, true, tz_offset_secs)? {
+                let mut updated = Variable::appvar(&var.display_name(), &save::pack(&raw)?, true)?;
+                updated.version = var.version;
+                var = updated;
+            }
+        }
         self.write_save(port, var, "Restoring").await
     }
 
     /// Put an emulator `.sav` file on the calculator as the save called `target`.
     pub async fn import_sav(&self, port: &str, file: &Path, target: &str) -> Result<()> {
+        self.import_sav_with(port, file, target, false, None).await
+    }
+
+    pub async fn import_sav_with(
+        &self,
+        port: &str,
+        file: &Path,
+        target: &str,
+        sync_clock: bool,
+        tz_offset_secs: Option<i32>,
+    ) -> Result<()> {
         let sav = std::fs::read(file)?;
         let current = self
             .job(port, "Reading save", async |dusb, report| {
@@ -596,16 +837,50 @@ impl Engine {
                 backup::read_save(dusb, entry, &mut report.progress()).await
             })
             .await?;
-        let fitted = save::fit_import(&sav, Some(&save::unpack(current.body()?)?))?;
+        let mut fitted = save::fit_import(&sav, Some(&save::unpack(current.body()?)?))?;
+        self.maybe_sync_clock(&mut fitted, sync_clock, tz_offset_secs)?;
         let mut var = Variable::appvar(target, &save::pack(&fitted)?, true)?;
         var.version = current.version;
-        self.write_save(port, var, "Importing").await
+        self.write_save_with_record(port, var, "Importing", Some("imported")).await
+    }
+
+    fn maybe_sync_clock(
+        &self,
+        raw: &mut [u8],
+        sync_clock: bool,
+        tz_offset_secs: Option<i32>,
+    ) -> Result<bool> {
+        if !sync_clock {
+            return Ok(false);
+        }
+        if !save::has_rtc_footer(raw) {
+            self.log("Skipped clock sync because this save has no 48-byte MBC3 clock footer");
+            return Ok(false);
+        }
+        let unix_secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
+        save::rtc_patch(raw, unix_secs, tz_offset_secs.unwrap_or(0))?;
+        Ok(true)
     }
 
     async fn write_save(&self, port: &str, var: Variable, verb: &str) -> Result<()> {
+        self.write_save_with_record(port, var, verb, None).await
+    }
+
+    async fn write_save_with_record(
+        &self,
+        port: &str,
+        var: Variable,
+        verb: &str,
+        record_reason: Option<&str>,
+    ) -> Result<()> {
         let name = var.display_name();
         self.job(port, &format!("{verb} {name}"), async |dusb, report| {
-            backup::restore(dusb, &self.0.library, &var, &mut report.progress()).await?;
+            let calculator = self.backup_calculator(port);
+            backup::restore(dusb, &self.0.library, &var, calculator.as_ref(), &mut report.progress()).await?;
+            if let Some(reason) = record_reason {
+                let _ = self.0.library.add(&var, reason, calculator.as_ref())?;
+            }
+            self.upsert_active_save(port, &var);
             self.reload_backups();
             self.read_details(port, dusb).await?;
             self.log(format!("{name} is on the calculator and was read back to check it"));
@@ -618,7 +893,7 @@ impl Engine {
     pub fn export(&self, backup_id: &str, to: &Path) -> Result<()> {
         if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("8xv")) {
             let var = self.0.library.load(backup_id)?;
-            return Ok(std::fs::write(to, tifile::write(&var, "TI-Boy Link")?)?);
+            return Ok(std::fs::write(to, tifile::write(&var, "DMG-84")?)?);
         }
         self.0.library.export_sav(backup_id, to)
     }
@@ -648,6 +923,7 @@ impl Engine {
     async fn send(&self, port: &str, vars: Vec<Variable>) -> Result<usize> {
         self.job(port, "Sending", async |dusb, report| {
             let entries = self.read_details(port, dusb).await?;
+            let calculator = self.backup_calculator(port);
             let overwritten: Vec<&Entry> = entries
                 .iter()
                 .filter(|e| is_save(e) && vars.iter().any(|v| v.name == e.name && v.kind == e.kind))
@@ -655,7 +931,7 @@ impl Engine {
             // Sending a save file replaces someone's game, so keep the old one.
             for e in overwritten {
                 let old = backup::read_save(dusb, e, &mut |_, _| {}).await?;
-                self.0.library.add(&old, "before restore")?;
+                self.0.library.add(&old, "before restore", calculator.as_ref())?;
                 self.reload_backups();
             }
             for (i, v) in vars.iter().enumerate() {
@@ -678,11 +954,118 @@ impl Engine {
         .ok_or_else(|| Error::File("that file is not on the calculator any more".into()))?;
         self.job(port, &format!("Receiving {}", entry.display_name()), async |dusb, report| {
             let var = dusb.fetch(&entry, &mut report.progress()).await?;
-            std::fs::write(to, tifile::write(&var, "TI-Boy Link")?)?;
+            std::fs::write(to, tifile::write(&var, "DMG-84")?)?;
             self.log(format!("Received {}", entry.display_name()));
             Ok(())
         })
         .await
+    }
+
+    pub async fn delete_file(&self, port: &str, index: usize, key: &str) -> Result<()> {
+        self.delete_files(port, vec![(index, key.to_owned())]).await.map(|_| ())
+    }
+
+    pub async fn receive_files(
+        &self, port: &str, mut targets: Vec<(usize, Option<String>)>, dir: &Path,
+    ) -> Result<usize> {
+        if !dir.is_dir() {
+            return Err(Error::File("choose an existing download folder".into()));
+        }
+        targets.sort_unstable();
+        targets.dedup();
+        let (session, entries) = {
+            let s = self.state();
+            let c = s.calcs.get(port).ok_or_else(files_changed)?;
+            let entries = targets.iter().map(|(i, key)| {
+                c.entries.get(*i)
+                    .filter(|e| key.as_ref().is_none_or(|key| delete_key(&c.found.session, e) == *key))
+                    .cloned().ok_or_else(files_changed)
+            }).collect::<Result<Vec<_>>>()?;
+            (c.found.session.clone(), entries)
+        };
+        let total = entries.len();
+        if total == 0 {
+            return Ok(0);
+        }
+        self.job(port, "Downloading selected files", async |dusb, report| {
+            self.check_file_selection(port, &session, &entries, dusb).await?;
+            let transfer = async {
+                report.progress()(0, total);
+                for (i, entry) in entries.iter().enumerate() {
+                    let var = dusb.fetch(entry, &mut |_, _| {}).await?;
+                    write_download(dir, &var)?;
+                    report.progress()(i + 1, total);
+                    self.log(format!("Received {}", entry.display_name()));
+                }
+                Ok::<(), Error>(())
+            }.await;
+            let refresh = self.read_details(port, dusb).await;
+            transfer?;
+            refresh?;
+            Ok(total)
+        }).await
+    }
+
+    pub async fn delete_files(&self, port: &str, mut targets: Vec<(usize, String)>) -> Result<usize> {
+        targets.sort_unstable();
+        targets.dedup();
+        let (session, entries) = {
+            let s = self.state();
+            let c = s.calcs.get(port).ok_or_else(files_changed)?;
+            let entries = targets.iter().map(|(index, key)| {
+                c.entries.get(*index)
+                    .filter(|e| !e.name.is_empty() && delete_key(&c.found.session, e) == *key)
+                    .cloned().ok_or_else(files_changed)
+            }).collect::<Result<Vec<_>>>()?;
+            (c.found.session.clone(), entries)
+        };
+        let total = entries.len();
+        if total == 0 {
+            return Ok(0);
+        }
+        self.job(port, "Deleting selected files", async |dusb, report| {
+            self.check_file_selection(port, &session, &entries, dusb).await?;
+            let calculator = self.backup_calculator(port);
+            for entry in entries.iter().filter(|entry| is_save(entry)) {
+                report.label(&format!("Backing up {} before deletion", entry.display_name()));
+                let var = backup::read_save(dusb, entry, &mut report.progress()).await?;
+                self.0.library.add(&var, "before deletion", calculator.as_ref())?;
+                self.reload_backups();
+            }
+            report.label("Deleting selected files");
+            report.progress()(0, total);
+            let deletion = async {
+                for (i, entry) in entries.iter().enumerate() {
+                    dusb.delete(entry).await?;
+                    report.progress()(i + 1, total);
+                }
+                Ok::<(), Error>(())
+            }.await;
+            let remaining = self.read_details(port, dusb).await;
+            deletion?;
+            let remaining = remaining?;
+            for entry in &entries {
+                if remaining.iter().any(|e| e.name == entry.name && e.kind == entry.kind) {
+                    return Err(Error::File("the calculator still lists a selected file after deletion".into()));
+                }
+                self.log(format!("Deleted {} from the calculator", entry.display_name()));
+            }
+            Ok(total)
+        }).await
+    }
+
+    async fn check_file_selection(
+        &self, port: &str, session: &str, entries: &[Entry], dusb: &mut Dusb<AnyPipe>,
+    ) -> Result<()> {
+        let same_session = self.state().calcs.get(port).is_some_and(|c| c.found.session == session);
+        if !same_session {
+            return Err(files_changed());
+        }
+        let live = dusb.list().await?;
+        if !entries.iter().all(|e| live.contains(e)) {
+            return Err(files_changed());
+        }
+        Ok(())
     }
 
     pub fn set_settings(&self, mut settings: Settings) -> Result<()> {
@@ -690,9 +1073,179 @@ impl Engine {
         if settings.name.is_empty() {
             settings.name = Settings::default().name;
         }
+        if !settings.name.eq_ignore_ascii_case("PLAYER") {
+            settings.name_prompted = true;
+        }
+        self.edit(|s| {
+            settings.recent_rooms.clone_from(&s.settings.recent_rooms);
+            settings.setup_seen |= s.settings.setup_seen;
+            settings.name_prompted |= s.settings.name_prompted;
+            settings.skipped_update.clone_from(&s.settings.skipped_update);
+            self.persist_settings(s, settings)
+        })
+    }
+
+    pub async fn check_for_updates(&self, silent: bool) -> Result<UpdateView> {
+        let Ok(_guard) = self.0.update_lock.try_lock() else {
+            return Ok(self.state().update.clone());
+        };
+        if !silent {
+            self.edit(|s| {
+                s.update.status = UpdateStatus::Checking;
+                s.update.detail = None;
+            });
+        }
+        let client = update::http_client()?;
+        match update::fetch_latest_release(&client, update::CURRENT_VERSION, std::env::consts::OS).await {
+            Ok(Some(rel)) => {
+                let mut persist = None;
+                let view = self.edit(|s| {
+                    let already_here = s
+                        .update
+                        .available
+                        .as_ref()
+                        .is_some_and(|a| a.tag == rel.tag)
+                        && s.update.downloaded_path.as_deref().is_some_and(|p| Path::new(p).is_file());
+                    let skipped = s.settings.skipped_update.as_deref() == Some(rel.tag.as_str());
+                    if !silent && skipped {
+                        let mut next = s.settings.clone();
+                        next.skipped_update = None;
+                        persist = Some(next);
+                    }
+                    s.update.available = Some(rel);
+                    s.update.detail = None;
+                    s.update.status = if already_here {
+                        UpdateStatus::Downloaded
+                    } else if silent && skipped {
+                        UpdateStatus::Idle
+                    } else {
+                        UpdateStatus::Available
+                    };
+                    s.update.clone()
+                });
+                if let Some(next) = persist {
+                    let _ = self.edit(|s| self.persist_settings(s, next));
+                }
+                Ok(view)
+            }
+            Ok(None) => Ok(self.edit(|s| {
+                s.update.available = None;
+                s.update.downloaded_path = None;
+                s.update.downloaded_bytes = 0;
+                s.update.total_bytes = None;
+                s.update.detail = None;
+                s.update.status = if silent { UpdateStatus::Idle } else { UpdateStatus::UpToDate };
+                s.update.clone()
+            })),
+            Err(err) => {
+                if !silent {
+                    let msg = err.to_string();
+                    self.edit(|s| {
+                        s.update.status = UpdateStatus::Error;
+                        s.update.detail = Some(msg);
+                    });
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn download_update(&self, dest_dir: &Path) -> Result<PathBuf> {
+        let _guard = self.0.update_lock.lock().await;
+        let release = self
+            .state()
+            .update
+            .available
+            .clone()
+            .ok_or_else(|| Error::Other("No update release selected. Check for updates first.".into()))?;
+
+        if let Some(existing) = self.downloaded_update_path() {
+            if self.state().update.available.as_ref().is_some_and(|a| a.tag == release.tag) {
+                self.edit(|s| s.update.status = UpdateStatus::Downloaded);
+                return Ok(existing);
+            }
+        }
+
+        self.edit(|s| {
+            s.update.status = UpdateStatus::Downloading;
+            s.update.downloaded_bytes = 0;
+            s.update.total_bytes = release.asset_size;
+            s.update.detail = None;
+        });
+
+        let mut last_tick = std::time::Instant::now() - Duration::from_secs(1);
+        let result = update::download_release_asset(&release, dest_dir, |done, total| {
+            if done == 0 || last_tick.elapsed() >= Duration::from_millis(150) {
+                last_tick = std::time::Instant::now();
+                self.edit(|s| {
+                    s.update.downloaded_bytes = done;
+                    if total.is_some() {
+                        s.update.total_bytes = total;
+                    }
+                });
+            }
+        })
+        .await;
+
+        match result {
+            Ok(path) => {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                self.edit(|s| {
+                    s.update.status = UpdateStatus::Downloaded;
+                    s.update.downloaded_path = Some(path.to_string_lossy().into_owned());
+                    s.update.downloaded_bytes = size;
+                    if s.update.total_bytes.is_none() {
+                        s.update.total_bytes = Some(size);
+                    }
+                    s.update.detail = None;
+                });
+                self.log(format!("Downloaded update v{} to {}", release.version, path.display()));
+                Ok(path)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.edit(|s| {
+                    s.update.status = UpdateStatus::Available;
+                    s.update.downloaded_bytes = 0;
+                    s.update.detail = Some(msg);
+                });
+                Err(err)
+            }
+        }
+    }
+
+    pub fn dismiss_update(&self) -> Result<()> {
+        let mut persist = None;
+        self.edit(|s| {
+            if let Some(rel) = &s.update.available {
+                let mut next = s.settings.clone();
+                next.skipped_update = Some(rel.tag.clone());
+                persist = Some(next);
+            }
+            s.update.status = UpdateStatus::Idle;
+            s.update.detail = None;
+        });
+        if let Some(next) = persist {
+            self.edit(|s| self.persist_settings(s, next))?;
+        }
+        Ok(())
+    }
+
+    pub fn downloaded_update_path(&self) -> Option<PathBuf> {
+        self.state()
+            .update
+            .downloaded_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+    }
+
+    fn persist_settings(&self, state: &mut State, settings: Settings) -> Result<()> {
         let json = serde_json::to_vec_pretty(&settings).map_err(std::io::Error::other)?;
-        std::fs::write(&self.0.settings_path, json)?;
-        self.edit(|s| s.settings = settings);
+        let temporary = self.0.settings_path.with_extension("tmp");
+        std::fs::write(&temporary, json)?;
+        std::fs::rename(temporary, &self.0.settings_path)?;
+        state.settings = settings;
         Ok(())
     }
 
@@ -705,6 +1258,56 @@ impl Engine {
                 o.session.status.borrow().phase == Phase::Connected && o.cable.status.borrow().ready()
             })
     }
+}
+
+fn files_changed() -> Error {
+    Error::File("the calculator or file changed. Refresh the list and try again".into())
+}
+
+fn write_download(dir: &Path, var: &Variable) -> Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let ext = match tifile::type_label(var.kind) {
+        "Program" => "8xp",
+        "Number" => "8xn",
+        "List" => "8xl",
+        "Matrix" => "8xm",
+        "Equation" => "8xy",
+        "String" => "8xs",
+        "Picture" => "8xi",
+        "GDB" => "8xd",
+        "Group" => "8xg",
+        "Image" => "8ca",
+        _ => "8xv",
+    };
+    let mut stem: String = var.display_name().chars().map(|c| {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }
+    }).collect();
+    let upper = stem.to_ascii_uppercase();
+    if stem.is_empty()
+        || matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4 && upper.as_bytes()[3].is_ascii_digit()
+    {
+        stem.insert(0, '_');
+    }
+    let data = tifile::write(var, "DMG-84")?;
+    for i in 0.. {
+        let name = if i == 0 { format!("{stem}.{ext}") } else { format!("{stem} ({i}).{ext}") };
+        let path = dir.join(name);
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        };
+        if let Err(err) = file.write_all(&data) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(err.into());
+        }
+        return Ok(());
+    }
+    unreachable!()
 }
 
 fn bundle_state(entries: &[Entry]) -> Bundle {
@@ -721,6 +1324,43 @@ fn bundle_state(entries: &[Entry]) -> Bundle {
         (_, 3) => Bundle::Installed,
         (0, _) => Bundle::Missing,
         _ => Bundle::Different,
+    }
+}
+
+fn inspect_save_var(var: &Variable) -> Result<save::CrystalDetails> {
+    let unsupported = || Error::Save("Unsupported save format".into());
+    let body = var.body().map_err(|_| unsupported())?;
+    let data = save::unpack(body).map_err(|_| unsupported())?;
+    if save::is_blank_sram(&data) {
+        return Err(Error::Save("Blank save. This backup has no saved game progress.".into()));
+    }
+    save::crystal_details(&data).ok_or_else(unsupported)
+}
+
+fn summarize_active_save(var: &Variable) -> Option<ActiveSave> {
+    let raw = save::unpack(var.body().ok()?).ok()?;
+    let blank = save::is_blank_sram(&raw);
+    let (trainer, rtc) = if blank {
+        (None, None)
+    } else {
+        (save::crystal_trainer(&raw), save::rtc_decode(&raw))
+    };
+    Some(ActiveSave {
+        save_name: var.display_name(),
+        sha256: backup::sha256_hex(&raw),
+        size: raw.len(),
+        blank,
+        trainer,
+        rtc,
+    })
+}
+
+/// TI-OS can report zero over USB even when Memory Management shows free RAM.
+async fn read_free_ram(dusb: &mut Dusb<AnyPipe>, initial: u64) -> Option<u64> {
+    if initial > 0 {
+        Some(initial)
+    } else {
+        dusb.info().await.ok().map(|info| info.free_ram).filter(|&free| free > 0)
     }
 }
 

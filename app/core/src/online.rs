@@ -9,7 +9,7 @@
 //! tell the real host from an impostor, and can prove it was given the code.
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
@@ -29,6 +29,8 @@ const SETUP_TIME: Duration = Duration::from_secs(10);
 /// How often packets go out while nothing else is being sent, to notice a dead connection.
 const PING_EVERY: Duration = Duration::from_secs(1);
 const DEAD_AFTER: Duration = Duration::from_secs(8);
+const LOBBY_LIMIT: usize = 32;
+const LOBBY_TEXT_LIMIT: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomCode(String);
@@ -71,7 +73,7 @@ impl std::fmt::Display for RoomCode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Host,
@@ -90,6 +92,33 @@ pub enum Phase {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LobbyKind {
+    Chat,
+    Ping,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LobbyMsg {
+    pub kind: LobbyKind,
+    pub sender: String,
+    pub text: String,
+    pub at: u64,
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub incoming: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LobbyState {
+    Unavailable,
+    Connecting,
+    Ready,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnlineStatus {
@@ -99,6 +128,20 @@ pub struct OnlineStatus {
     pub rtt_ms: Option<f64>,
     /// False when traffic takes the slower way through a relay server.
     pub direct: Option<bool>,
+    pub connection_id: u64,
+    pub lobby: LobbyState,
+    pub messages: Vec<LobbyMsg>,
+    #[serde(skip)]
+    lobby_send: Option<mpsc::Sender<LobbyMsg>>,
+}
+
+impl Default for OnlineStatus {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Starting, friend: None, rtt_ms: None, direct: None,
+            connection_id: 0, lobby: LobbyState::Unavailable, messages: vec![], lobby_send: None,
+        }
+    }
 }
 
 /// A running online session. Dropping it leaves the room.
@@ -111,15 +154,31 @@ pub struct Session {
     _stop: mpsc::Sender<()>,
 }
 
+impl Session {
+    pub fn send_message(&self, kind: LobbyKind, text: &str) -> Result<()> {
+        let text = lobby_text(text).ok_or_else(|| Error::Online("Enter a message first.".into()))?;
+        let status = self.status.borrow();
+        let send = status.lobby_send.as_ref()
+            .ok_or_else(|| Error::Online("Lobby chat is unavailable for this connection.".into()))?;
+        send.try_send(LobbyMsg { kind, sender: String::new(), text, at: 0, id: 0, incoming: false })
+            .map_err(|err| Error::Online(match err {
+                mpsc::error::TrySendError::Full(_) => "Too many messages. Try again in a moment.".into(),
+                mpsc::error::TrySendError::Closed(_) => "Lobby chat is unavailable for this connection.".into(),
+            }))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Hello {
     password: [u8; 32],
     name: String,
+    #[serde(default)]
+    lobby: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Answer {
-    Welcome { name: String },
+    Welcome { name: String, #[serde(default)] lobby: bool },
     Full,
     WrongCode,
 }
@@ -135,12 +194,7 @@ pub fn start_with(
     my_name: String,
     builder: impl FnOnce() -> iroh::endpoint::Builder + Send + 'static,
 ) -> Session {
-    let (status_tx, status) = watch::channel(OnlineStatus {
-        phase: Phase::Starting,
-        friend: None,
-        rtt_ms: None,
-        direct: None,
-    });
+    let (status_tx, status) = watch::channel(OnlineStatus::default());
     let (ports_tx, ports) = mpsc::unbounded_channel();
     let (stop_tx, mut stop_rx) = mpsc::channel(1);
     let task_code = code.clone();
@@ -188,6 +242,8 @@ impl Room {
             if phase != Phase::Connected {
                 s.rtt_ms = None;
                 s.direct = None;
+                s.lobby = LobbyState::Unavailable;
+                s.lobby_send = None;
             }
             s.phase = phase;
         });
@@ -212,13 +268,14 @@ impl Room {
         let play = async {
             let mut next = joined.recv().await;
             while let Some(mut visitor) = next.take() {
-                if !visitor.answer(&Answer::Welcome { name: self.my_name.clone() }).await {
+                let lobby = visitor.lobby;
+                if !visitor.answer(&Answer::Welcome { name: self.my_name.clone(), lobby }).await {
                     next = joined.recv().await;
                     continue;
                 }
                 let id = visitor.conn.remote_id();
                 let conn = visitor.conn.clone();
-                let session = self.play(visitor.conn, visitor.name);
+                let session = self.play(visitor.conn, visitor.name, Role::Host, lobby);
                 tokio::pin!(session);
                 loop {
                     tokio::select! {
@@ -249,8 +306,8 @@ impl Room {
         self.phase(Phase::Waiting);
         loop {
             match timeout(Duration::from_secs(20), self.knock(endpoint, host.clone())).await {
-                Ok(Ok((conn, name))) => {
-                    self.play(conn, name).await;
+                Ok(Ok((conn, name, lobby))) => {
+                    self.play(conn, name, Role::Guest, lobby).await;
                     self.phase(Phase::Reconnecting);
                 }
                 Ok(Err(Some(refusal))) => return self.phase(Phase::Failed(refusal)),
@@ -265,29 +322,39 @@ impl Room {
         &self,
         endpoint: &Endpoint,
         host: EndpointAddr,
-    ) -> std::result::Result<(Connection, String), Option<String>> {
+    ) -> std::result::Result<(Connection, String, bool), Option<String>> {
         let conn = endpoint.connect(host, ALPN).await.map_err(|e| {
             tracing::debug!("connect: {e:#}");
             None
         })?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|_| None)?;
-        let hello = Hello { password: self.password, name: self.my_name.clone() };
+        let hello = Hello { password: self.password, name: self.my_name.clone(), lobby: true };
         write_message(&mut send, &hello).await.ok_or(None)?;
         match read_message(&mut recv).await.ok_or(None)? {
-            Answer::Welcome { name } => Ok((conn, clean_name(&name))),
+            Answer::Welcome { name, lobby } => Ok((conn, clean_name(&name), lobby)),
             Answer::Full => Err(Some("someone else is already in that room".into())),
             Answer::WrongCode => Err(Some("the host did not accept that code".into())),
         }
     }
 
     /// Carry frames until the connection ends.
-    async fn play(&self, conn: Connection, friend: String) {
-        self.status.send_modify(|s| s.friend = Some(friend));
+    async fn play(&self, conn: Connection, friend: String, role: Role, lobby: bool) {
         let (port, device) = LinkPort::pair();
         if self.ports.send(port).is_err() {
             return;
         }
-        self.phase(Phase::Connected);
+        self.status.send_modify(|s| {
+            if s.friend.as_ref() != Some(&friend) {
+                s.messages.clear();
+            }
+            s.friend = Some(friend.clone());
+            s.phase = Phase::Connected;
+            s.connection_id += 1;
+            s.lobby = if lobby { LobbyState::Connecting } else { LobbyState::Unavailable };
+            s.lobby_send = None;
+            s.rtt_ms = None;
+            s.direct = None;
+        });
         let watch_path = async {
             let mut tick = interval(Duration::from_secs(1));
             loop {
@@ -305,18 +372,104 @@ impl Room {
                 }
             }
         };
+        let lobby_stream = async {
+            if lobby {
+                if let Ok(Some((send, recv))) = timeout(SETUP_TIME, open_lobby(&conn, role)).await {
+                    self.exchange_lobby(send, recv, &friend).await;
+                }
+                self.status.send_modify(|s| {
+                    s.lobby = LobbyState::Unavailable;
+                    s.lobby_send = None;
+                });
+            }
+            std::future::pending::<()>().await;
+        };
         tokio::select! {
             _ = carry(&conn, device) => {}
             _ = watch_path => {}
+            _ = lobby_stream => {}
         }
         conn.close(0u32.into(), b"done");
     }
+
+    async fn exchange_lobby(&self, mut send: SendStream, mut recv: RecvStream, friend: &str) {
+        let (tx, mut outgoing) = mpsc::channel::<LobbyMsg>(8);
+        self.status.send_modify(|s| {
+            s.lobby = LobbyState::Ready;
+            s.lobby_send = Some(tx);
+        });
+        let write = async {
+            while let Some(mut msg) = outgoing.recv().await {
+                msg.sender = self.my_name.clone();
+                msg.at = lobby_time();
+                if write_message(&mut send, &msg).await.is_none() {
+                    break;
+                }
+                self.push_lobby(msg);
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let read = async {
+            while let Some(mut msg) = read_message::<LobbyMsg>(&mut recv).await {
+                if let Some(text) = lobby_text(&msg.text) {
+                    msg.text = text;
+                    msg.sender = friend.to_owned();
+                    msg.at = lobby_time();
+                    msg.incoming = true;
+                    self.push_lobby(msg);
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            _ = write => {}
+            _ = read => {}
+        }
+    }
+
+    fn push_lobby(&self, mut msg: LobbyMsg) {
+        self.status.send_modify(|s| {
+            msg.id = s.messages.last().map_or(1, |last| last.id + 1);
+            if s.messages.len() >= LOBBY_LIMIT {
+                s.messages.remove(0);
+            }
+            s.messages.push(msg);
+        });
+    }
+}
+
+async fn open_lobby(conn: &Connection, role: Role) -> Option<(SendStream, RecvStream)> {
+    const VERSION: u8 = 1;
+    let (mut send, mut recv) = match role {
+        Role::Host => conn.accept_bi().await.ok()?,
+        Role::Guest => conn.open_bi().await.ok()?,
+    };
+    if role == Role::Guest {
+        write_message(&mut send, &VERSION).await?;
+    }
+    if read_message::<u8>(&mut recv).await? != VERSION {
+        return None;
+    }
+    if role == Role::Host {
+        write_message(&mut send, &VERSION).await?;
+    }
+    Some((send, recv))
+}
+
+fn lobby_time() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn lobby_text(text: &str) -> Option<String> {
+    let text: String = text.trim().chars().filter(|c| !c.is_control()).take(LOBBY_TEXT_LIMIT).collect();
+    (!text.trim().is_empty()).then_some(text)
 }
 
 struct Visitor {
     conn: Connection,
     send: SendStream,
     name: String,
+    lobby: bool,
 }
 
 impl Visitor {
@@ -334,7 +487,7 @@ async fn greet(incoming: iroh::endpoint::Incoming, password: [u8; 32]) -> Option
     let conn = incoming.await.ok()?;
     let (send, mut recv) = conn.accept_bi().await.ok()?;
     let hello: Hello = read_message(&mut recv).await?;
-    let mut visitor = Visitor { conn, send, name: clean_name(&hello.name) };
+    let mut visitor = Visitor { conn, send, name: clean_name(&hello.name), lobby: hello.lobby };
     let wrong = hello.password.iter().zip(password).fold(0, |d, (a, b)| d | (a ^ b));
     if wrong != 0 {
         visitor.answer(&Answer::WrongCode).await;
@@ -458,5 +611,104 @@ mod tests {
         assert_eq!(clean_name("  ROCKY\n\u{7} "), "ROCKY");
         assert_eq!(clean_name("\n"), "FRIEND");
         assert_eq!(clean_name(&"A".repeat(500)).len(), 16);
+    }
+
+    #[test]
+    fn old_handshakes_are_accepted_both_ways() {
+        #[derive(Serialize)]
+        struct OldHello { password: [u8; 32], name: String }
+        #[derive(Debug, Deserialize)]
+        enum OldAnswer { Welcome { name: String }, Full, WrongCode }
+
+        let hello = OldHello { password: [9; 32], name: "GOLD".into() };
+        assert!(!serde_json::from_slice::<Hello>(&serde_json::to_vec(&hello).unwrap()).unwrap().lobby);
+        let new_welcome = Answer::Welcome { name: "SILVER".into(), lobby: true };
+        assert!(matches!(serde_json::from_slice::<OldAnswer>(&serde_json::to_vec(&new_welcome).unwrap()).unwrap(),
+            OldAnswer::Welcome { name } if name == "SILVER"));
+        let answer: Answer = serde_json::from_str(r#"{"Welcome":{"name":"GOLD"}}"#).unwrap();
+        assert!(matches!(answer, Answer::Welcome { lobby: false, .. }));
+        assert_eq!(ALPN, b"tiboy-link/1");
+    }
+
+    #[cfg(feature = "sim")]
+    #[tokio::test]
+    async fn loopback_lobby_and_legacy_link_trade_frames() {
+        use crate::cable::{Cable, Side};
+        use crate::sim::Crystal;
+
+        let bind = || Endpoint::builder(presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_ip_transports().bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap()).unwrap()
+            .alpns(vec![ALPN.to_vec()]).bind();
+        let (host_endpoint, guest_endpoint) = tokio::try_join!(bind(), bind()).unwrap();
+        let password = [42; 32];
+        let code = RoomCode::parse("K7QM-2XPR").unwrap();
+        let new_room = |role, name: &str| {
+            let (status, rx) = watch::channel(OnlineStatus::default());
+            let (ports, port_rx) = mpsc::unbounded_channel();
+            let (stop, _) = mpsc::channel(1);
+            (
+                Room { status, ports, password, my_name: name.into() },
+                Session { role, code: code.clone(), status: rx, ports: port_rx, _stop: stop },
+            )
+        };
+        let (host_room, mut host) = new_room(Role::Host, "GOLD");
+        let host_addr = EndpointAddr::from(host_endpoint.id()).with_ip_addr(host_endpoint.bound_sockets()[0]);
+        let host_task = tokio::spawn(async move { host_room.host(&host_endpoint).await });
+        let wait = Duration::from_secs(15);
+        timeout(wait, async {
+            let (guest_room, mut guest) = new_room(Role::Guest, "SILVER");
+            let (conn, name, lobby) = guest_room.knock(&guest_endpoint, host_addr.clone()).await.unwrap();
+            assert!(lobby);
+            let guest_task = tokio::spawn(async move { guest_room.play(conn, name, Role::Guest, lobby).await });
+            host.status.wait_for(|s| matches!(s.lobby, LobbyState::Ready)).await.unwrap();
+            guest.status.wait_for(|s| matches!(s.lobby, LobbyState::Ready)).await.unwrap();
+
+            let trade = async |host_port, guest_port| {
+                let (hc, gc) = (Cable::new(None), Cable::new(None));
+                let (pa, da) = LinkPort::pair();
+                let (pb, db) = LinkPort::pair();
+                hc.attach(Side::A, pa);
+                hc.attach(Side::B, host_port);
+                gc.attach(Side::A, guest_port);
+                gc.attach(Side::B, pb);
+                let (mut a, mut b) = (Crystal::new(da, Side::A), Crystal::new(db, Side::B));
+                let (x, y) = tokio::join!(a.find_partner(wait), b.find_partner(wait));
+                x.unwrap();
+                y.unwrap();
+                let (a, b) = tokio::join!(
+                    async { let r = a.exchange_block(&[11; 64]).await; a.idle(Duration::from_millis(500)).await; r },
+                    async { let r = b.exchange_block(&[17; 64]).await; b.idle(Duration::from_millis(500)).await; r },
+                );
+                assert_eq!(&a.unwrap()[..64], &[17; 64]);
+                assert_eq!(&b.unwrap()[..64], &[11; 64]);
+            };
+            let ports = (host.ports.recv().await.unwrap(), guest.ports.recv().await.unwrap());
+            tokio::join!(trade(ports.0, ports.1), async {
+                guest.send_message(LobbyKind::Ping, "Entering Trade Center").unwrap();
+                host.status.wait_for(|s| s.messages.iter().any(|m| {
+                    m.incoming && m.sender == "SILVER" && m.text == "Entering Trade Center"
+                })).await.unwrap();
+                host.send_message(LobbyKind::Chat, "I'm ready!").unwrap();
+                guest.status.wait_for(|s| s.messages.iter().any(|m| m.incoming && m.text == "I'm ready!")).await.unwrap();
+            });
+            guest_task.abort();
+
+            // The original v1 client sends only a name and password, then uses datagrams.
+            let legacy = guest_endpoint.connect(host_addr, ALPN).await.unwrap();
+            let (mut greeting, mut answer) = legacy.open_bi().await.unwrap();
+            write_message(&mut greeting, &serde_json::json!({"name": "LEGACY", "password": password})).await.unwrap();
+            let answer: Answer = read_message(&mut answer).await.unwrap();
+            assert!(matches!(answer, Answer::Welcome { lobby: false, .. }));
+            let status = host.status.wait_for(|s| s.connection_id == 2).await.unwrap();
+            assert!(matches!(status.lobby, LobbyState::Unavailable));
+            drop(status);
+            assert!(host.send_message(LobbyKind::Ping, "Ready").is_err());
+            let (port, device) = LinkPort::pair();
+            let relay = tokio::spawn(async move { carry(&legacy, device).await });
+            trade(host.ports.recv().await.unwrap(), port).await;
+            relay.abort();
+        }).await.expect("local online trade and lobby finished");
+        host_task.abort();
     }
 }

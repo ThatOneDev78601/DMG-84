@@ -20,6 +20,7 @@ tracing = "0.1"
 sha2 = "0.10"
 argon2 = "0.5"
 rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

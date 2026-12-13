@@ -4,6 +4,7 @@
 //! `.8xv` (the exact calculator file), `.sav` (for other emulators) and `.json` (details).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -31,10 +32,24 @@ pub struct Backup {
     pub trainer: Option<Trainer>,
     /// Why the app made it: "backup", "before restore" or "imported".
     pub reason: String,
+    /// Calculators from which this exact save has been read and checked.
+    #[serde(default)]
+    pub calculators: Vec<BackupCalculator>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rom_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupCalculator {
+    pub id: String,
+    pub model: String,
 }
 
 pub struct Library {
     root: PathBuf,
+    write_lock: Mutex<()>,
 }
 
 /// Is this the battery save of a TI-Boy CE game?
@@ -66,6 +81,7 @@ pub async fn restore<P: Pipe>(
     dusb: &mut Dusb<P>,
     library: &Library,
     var: &Variable,
+    calculator: Option<&BackupCalculator>,
     progress: Progress<'_>,
 ) -> Result<()> {
     save::unpack(var.body()?)?;
@@ -75,7 +91,7 @@ pub async fn restore<P: Pipe>(
         if old.data == var.data {
             return Ok(());
         }
-        library.add(&old, "before restore")?;
+        library.add(&old, "before restore", calculator)?;
     }
     dusb.store(var, true, progress).await?;
     let entry = dusb.list().await?.into_iter().find(|e| is_save(e) && e.name == var.name);
@@ -91,29 +107,50 @@ pub async fn restore<P: Pipe>(
     Ok(())
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> Result<Library> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Library { root })
+        Ok(Library { root, write_lock: Mutex::new(()) })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Store a save. An identical save of the same game is not stored twice.
-    pub fn add(&self, var: &Variable, reason: &str) -> Result<(Backup, bool)> {
+    /// Store initialized SRAM. Identical saves share one backup.
+    pub fn add(&self, var: &Variable, reason: &str, calculator: Option<&BackupCalculator>) -> Result<Option<(Backup, bool)>> {
+        self.add_for_rom(var, reason, calculator, None)
+    }
+
+    pub(crate) fn add_for_rom(
+        &self, var: &Variable, reason: &str, calculator: Option<&BackupCalculator>, rom_id: Option<&str>,
+    ) -> Result<Option<(Backup, bool)>> {
         let sav = save::unpack(var.body()?)?;
+        if save::is_blank_sram(&sav) {
+            return Ok(None);
+        }
         let save_name = var.display_name();
-        let sha256: String = Sha256::digest(&sav).iter().map(|b| format!("{b:02x}")).collect();
+        let trainer = save::crystal_trainer(&sav);
+        let sha256 = sha256_hex(&sav);
         let time = now();
+        let _write = self.write_lock.lock().map_err(|e| std::io::Error::other(e.to_string()))?;
         if let Some(mut same) =
             self.list().into_iter().find(|b| b.sha256 == sha256 && b.save_name == save_name)
         {
             same.last_seen = time;
+            if let Some(calc) = calculator.filter(|calc| !same.calculators.iter().any(|c| c.id == calc.id)) {
+                same.calculators.push(calc.clone());
+            }
+            if let Some(rom) = rom_id.filter(|rom| !same.rom_ids.iter().any(|id| id == *rom)) {
+                same.rom_ids.push(rom.to_owned());
+            }
             self.write_details(&same)?;
-            return Ok((same, false));
+            return Ok(Some((same, false)));
         }
         let game: String =
             save_name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -125,14 +162,17 @@ impl Library {
             last_seen: time,
             size: sav.len(),
             sha256,
-            trainer: save::crystal_trainer(&sav),
+            trainer,
             reason: reason.to_string(),
+            calculators: calculator.into_iter().cloned().collect(),
+            note: None,
+            rom_ids: rom_id.into_iter().map(str::to_owned).collect(),
         };
         std::fs::create_dir_all(self.root.join(game))?;
-        write_file(&self.path(&id, "8xv"), &tifile::write(var, "TI-Boy Link backup")?)?;
+        write_file(&self.path(&id, "8xv"), &tifile::write(var, "DMG-84 backup")?)?;
         write_file(&self.path(&id, "sav"), &sav)?;
         self.write_details(&backup)?;
-        Ok((backup, true))
+        Ok(Some((backup, true)))
     }
 
     /// Newest first. Damaged or foreign files are skipped.
@@ -144,6 +184,18 @@ impl Library {
             .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
             .filter_map(|f| serde_json::from_slice::<Backup>(&std::fs::read(f.path()).ok()?).ok())
             .filter(|b| valid_id(&b.id) && self.path(&b.id, "8xv").is_file())
+            .map(|mut b| {
+                if b.trainer.as_ref().is_some_and(|t| {
+                    t.badges != u32::from(t.johto_badges) + u32::from(t.kanto_badges)
+                }) {
+                    if let Some(trainer) = std::fs::read(self.path(&b.id, "sav"))
+                        .ok().and_then(|data| save::crystal_trainer(&data))
+                    {
+                        b.trainer = Some(trainer);
+                    }
+                }
+                b
+            })
             .collect();
         out.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(b.id.cmp(&a.id)));
         out
@@ -168,6 +220,59 @@ impl Library {
     pub fn export_sav(&self, id: &str, to: &Path) -> Result<()> {
         let sav = save::unpack(self.load(id)?.body()?)?;
         Ok(std::fs::write(to, sav)?)
+    }
+
+    pub fn set_note(&self, id: &str, note: Option<String>) -> Result<()> {
+        let _write = self.write_lock.lock().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut backup = self.details(id)?;
+        backup.note = note.map(|s| s.trim().chars().take(500).collect::<String>())
+            .filter(|s| !s.is_empty());
+        self.write_details(&backup)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<()> {
+        let _write = self.write_lock.lock().map_err(|e| std::io::Error::other(e.to_string()))?;
+        self.details(id)?;
+        // Stage the entire backup before deleting any file. Keep metadata until last.
+        let staging = self.path(id, "deleting");
+        std::fs::create_dir(&staging)?;
+        let mut moved = Vec::new();
+        for ext in ["8xv", "sav", "json"] {
+            let from = self.path(id, ext);
+            let to = staging.join(ext);
+            match std::fs::rename(&from, &to) {
+                Ok(()) => moved.push((from, to)),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound && ext != "json" => {}
+                Err(err) => {
+                    for (from, to) in moved.into_iter().rev() {
+                        std::fs::rename(to, from)?;
+                    }
+                    std::fs::remove_dir(staging)?;
+                    return Err(err.into());
+                }
+            }
+        }
+        let mut cleanup = Ok(());
+        for (_, file) in moved {
+            if let Err(err) = std::fs::remove_file(file) {
+                cleanup = Err(err);
+            }
+        }
+        cleanup?;
+        Ok(std::fs::remove_dir(staging)?)
+    }
+
+    fn details(&self, id: &str) -> Result<Backup> {
+        let missing = || Error::Save("that backup does not exist".into());
+        if !valid_id(id) {
+            return Err(missing());
+        }
+        let backup: Backup = serde_json::from_slice(&std::fs::read(self.path(id, "json"))?)
+            .map_err(std::io::Error::other)?;
+        if backup.id != id {
+            return Err(missing());
+        }
+        Ok(backup)
     }
 
     pub fn path(&self, id: &str, ext: &str) -> PathBuf {
@@ -243,7 +348,7 @@ mod tests {
             let shelf = calc.vars.clone();
             let mut d = Dusb::open(calc).await.unwrap();
             let info = d.info().await.unwrap();
-            assert_eq!((info.os.as_str(), info.free_archive, info.python), ("5.4.0.0034", 2_000_000, false));
+            assert_eq!((info.os.as_str(), info.free_archive, info.python), ("5.4.0.0034", Some(2_000_000), false));
 
             // Sizes around 64-byte packets are where a missing empty USB packet would show.
             for extra in 0..70 {
@@ -291,16 +396,16 @@ mod tests {
         let saves: Vec<_> = d.list().await.unwrap().into_iter().filter(is_save).collect();
         assert_eq!(saves.len(), 1);
         let var = read_save(&mut d, &saves[0], &mut quiet()).await.unwrap();
-        let (first, new) = lib.add(&var, "backup").unwrap();
+        let (first, new) = lib.add(&var, "backup", None).unwrap().unwrap();
         assert!(new);
         assert_eq!(first.trainer.as_ref().unwrap().name, "GOLD");
-        assert!(!lib.add(&var, "backup").unwrap().1, "the same save is stored once");
+        assert!(!lib.add(&var, "backup", None).unwrap().unwrap().1, "the same save is stored once");
 
         // Play on: the save changes. Restoring must keep the newer one too.
         let newer = save_var("GOLD", 11);
         shelf.lock().unwrap().retain(|v| v.name != b"PokemSAV");
         shelf.lock().unwrap().push(newer.clone());
-        restore(&mut d, &lib, &lib.load(&first.id).unwrap(), &mut quiet()).await.unwrap();
+        restore(&mut d, &lib, &lib.load(&first.id).unwrap(), None, &mut quiet()).await.unwrap();
         assert_eq!(on_calc(&shelf), var);
         let list = lib.list();
         assert_eq!(list.len(), 2);

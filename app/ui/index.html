@@ -3,19 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TI-Boy Link</title>
+  <title>DMG-84: Desktop Manager &amp; Gateway</title>
   <link rel="stylesheet" href="style.css">
   <script src="mock.js"></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <template id="window-titlebar-template">
+    <div class="window-titlebar">
+      <div class="window-drag" data-tauri-drag-region><span>DMG-84: Desktop Manager &amp; Gateway for TI-84 Plus CE</span></div>
+      <div class="window-controls" role="group" aria-label="Window controls">
+        <button type="button" data-window-action="minimize" title="Minimize" aria-label="Minimize"><span class="window-icon" aria-hidden="true"></span></button>
+        <button type="button" data-window-action="maximize" title="Maximize" aria-label="Maximize"><span class="window-icon" aria-hidden="true"></span></button>
+        <button type="button" data-window-action="close" title="Close" aria-label="Close"><span class="window-icon" aria-hidden="true"></span></button>
+      </div>
+    </div>
+  </template>
+  <div data-window-titlebar></div>
   <div class="shell">
     <div class="bezel">
       <div class="bezel-top">
         <span class="led" id="led" title="Lights up while a link cable carries data"></span>
-        <span class="led-label">LINK</span>
+        <span class="led-label">USB</span>
         <span class="bezel-rule"></span>
-        <span class="bezel-text">DOT MATRIX WITH LINK CABLE</span>
+        <span class="bezel-text">TI-84 PLUS CE FAMILY</span>
         <span class="bezel-rule short"></span>
       </div>
 
@@ -27,6 +38,8 @@
           <button role="tab" data-tab="log" aria-selected="false">LOG</button>
           <span class="tabs-status" id="calc-count"></span>
         </nav>
+
+        <div id="update-banner" class="update-banner" role="status" hidden></div>
 
         <section class="page" id="page-link" role="tabpanel">
           <div class="cols">
@@ -46,25 +59,85 @@
                     <button class="btn" type="submit">JOIN</button>
                   </div>
                 </form>
+                <div id="recent-rooms" class="recent-rooms" hidden></div>
                 <p class="note" id="you-appear"></p>
+                <div id="link-name-prompt" hidden></div>
               </div>
               <div id="online"></div>
+              <section id="online-lobby" class="online-lobby" aria-label="Room chat" hidden>
+                <p id="lobby-status" class="note"></p>
+                <div id="lobby-chat" hidden>
+                  <h3>ROOM CHAT</h3>
+                  <div class="lobby-pings">
+                    <button class="btn small" type="button" data-action="lobby-ping" data-text="Ready">Ready</button>
+                    <button class="btn small" type="button" data-action="lobby-ping" data-text="Entering Trade Center">Trade Center</button>
+                    <button class="btn small" type="button" data-action="lobby-ping" data-text="Entering Battle Room">Battle Room</button>
+                    <button class="btn small" type="button" data-action="lobby-ping" data-text="Rebooting calc">Rebooting calc</button>
+                  </div>
+                  <ol id="lobby-messages" role="log" aria-label="Room messages" tabindex="0"></ol>
+                  <form class="join-row" id="lobby-form" autocomplete="off">
+                    <input id="lobby-text" maxlength="120" aria-label="Message" placeholder="Message…">
+                    <button class="btn" type="submit">SEND</button>
+                  </form>
+                </div>
+              </section>
+              <div class="row online-leave" id="online-leave" hidden>
+                <button class="btn" type="button" data-action="leave">LEAVE ROOM</button>
+              </div>
             </div>
           </div>
         </section>
 
         <section class="page" id="page-saves" role="tabpanel" hidden>
-          <div class="toolbar" id="saves-toolbar"></div>
-          <div id="saves"></div>
+          <div class="files-layout">
+            <nav class="file-calculators" id="save-calculators" aria-label="Filter backups by calculator" hidden></nav>
+            <div>
+              <div class="box calc-card" id="saves-link-status" role="status" hidden></div>
+              <div class="toolbar" id="saves-toolbar"></div>
+              <div id="saves-name-prompt" hidden></div>
+              <div id="saves-live" hidden></div>
+              <div id="saves"></div>
+            </div>
+          </div>
         </section>
 
         <section class="page" id="page-files" role="tabpanel" hidden>
-          <div id="files"></div>
+          <div class="files-layout">
+            <nav class="file-calculators" id="file-calculators" aria-label="Calculators" hidden></nav>
+            <div class="box calc-card" id="file-calculator">
+              <div id="files-details"></div>
+              <div class="filelist-scroll" id="files-browser" hidden>
+                <div class="toolbar file-batch">
+                  <span class="toolbar-text" id="file-selection-count" role="status"></span>
+                  <button class="btn" type="button" data-action="receive-files" id="receive-files" disabled>Download selected</button>
+                  <button class="btn" type="button" data-action="delete-files" id="delete-files" disabled>Delete selected</button>
+                </div>
+                <table class="filelist" id="files-table">
+                  <thead><tr>
+                    <th scope="col" class="file-select"><input type="checkbox" id="select-all-files" aria-label="Select all matching files"></th>
+                    <th scope="col"><button class="file-sort" type="button" data-action="sort-files" data-sort="name">Name<span aria-hidden="true"></span></button></th>
+                    <th scope="col"><button class="file-sort" type="button" data-action="sort-files" data-sort="kind">Type<span aria-hidden="true"></span></button></th>
+                    <th scope="col"><button class="file-sort" type="button" data-action="sort-files" data-sort="size">Size<span aria-hidden="true"></span></button></th>
+                    <th scope="col"><button class="file-sort" type="button" data-action="sort-files" data-sort="archived">Where<span aria-hidden="true"></span></button></th>
+                    <th class="file-search-cell" scope="col" aria-label="Actions">
+                      <input type="search" id="file-search" aria-label="Search calculator files" placeholder="Search files…">
+                    </th>
+                  </tr></thead>
+                  <tbody id="file-rows"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section class="page" id="page-log" role="tabpanel" hidden>
           <div class="toolbar">
-            <span class="toolbar-text">What the app did, newest at the bottom.</span>
+            <label class="toolbar-text">Category
+              <select id="log-category">
+                <option>All</option><option>USB</option><option>Link</option><option>Files</option>
+              </select>
+            </label>
+            <button class="btn" data-action="copy-diagnostics">COPY DIAGNOSTICS</button>
             <button class="btn" data-action="reveal" data-what="log">OPEN FULL LINK LOG</button>
           </div>
           <ol class="log" id="log"></ol>
@@ -76,8 +149,8 @@
 
     <footer class="body-bottom">
       <div class="brand">
-        <span class="brand-name">TI-Boy</span><span class="brand-link">Link</span>
-        <span class="brand-sub">FOR TI-84 PLUS CE</span>
+        <span class="brand-name">DMG</span><span class="brand-link">-84</span>
+        <span class="brand-sub">DESKTOP MANAGER &amp; GATEWAY</span>
       </div>
       <div class="pills">
         <div class="pill-wrap"><button class="pill" data-action="settings" aria-label="Settings"></button><span>SETTINGS</span></div>
@@ -93,6 +166,178 @@
       <div id="dialog-body"></div>
       <div class="dialog-buttons" id="dialog-buttons"></div>
     </form>
+  </dialog>
+  <dialog id="setup" class="dialog setup-dialog" aria-labelledby="setup-title">
+    <div data-window-titlebar></div>
+    <div class="setup-bezel">
+      <div class="lcd setup-screen">
+        <header class="setup-header">
+          <h2 id="setup-title">DMG-84 setup</h2>
+          <button type="button" class="setup-skip" data-setup="skip">Skip for now</button>
+        </header>
+        <ol class="setup-steps" aria-label="Setup progress">
+          <li data-stage="connect">Connect</li>
+          <li data-stage="prepare">Prepare</li>
+          <li data-stage="install">Install</li>
+        </ol>
+        <div class="setup-workspace">
+          <div class="setup-visual" aria-hidden="true">
+            <div class="setup-artwork">
+              <svg class="setup-calc-svg" viewBox="0 0 368 368" shape-rendering="crispEdges">
+                <defs>
+                  <g id="ti-fn-key">
+                    <rect x="2" y="0" width="22" height="10"/>
+                    <rect x="0" y="2" width="26" height="6"/>
+                  </g>
+                  <g id="ti-key">
+                    <rect x="2" y="0" width="22" height="13"/>
+                    <rect x="0" y="2" width="26" height="9"/>
+                  </g>
+                  <g id="ti-dpad-h">
+                    <rect x="2" y="0" width="12" height="12"/>
+                    <rect x="0" y="2" width="16" height="8"/>
+                  </g>
+                  <g id="ti-dpad-v">
+                    <rect x="2" y="0" width="14" height="10"/>
+                    <rect x="0" y="2" width="18" height="6"/>
+                  </g>
+                </defs>
+                <g class="ti-outer-frame" fill="var(--ink)">
+                  <rect x="28" y="8" width="156" height="8"/>
+                  <rect x="20" y="12" width="8" height="8"/>
+                  <rect x="184" y="12" width="8" height="8"/>
+                  <rect x="12" y="16" width="8" height="8"/>
+                  <rect x="192" y="16" width="8" height="8"/>
+                  <rect x="8" y="24" width="8" height="316"/>
+                  <rect x="196" y="24" width="8" height="316"/>
+                  <rect x="12" y="340" width="8" height="8"/>
+                  <rect x="192" y="340" width="8" height="8"/>
+                  <rect x="20" y="344" width="8" height="8"/>
+                  <rect x="184" y="344" width="8" height="8"/>
+                  <rect x="28" y="348" width="156" height="8"/>
+                </g>
+                <g class="ti-body">
+                  <rect x="28" y="20" width="156" height="324" fill="var(--ink)"/>
+                  <rect x="24" y="24" width="164" height="316" fill="var(--ink)"/>
+                  <rect x="20" y="28" width="172" height="308" fill="var(--ink)"/>
+                  <text class="ti-brand" x="106" y="49" text-anchor="middle" fill="var(--lcd)">TI-84 Plus CE</text>
+                  <rect x="20" y="150" width="172" height="4" fill="var(--lcd)"/>
+                  <g fill="var(--lcd)">
+                    <!-- Row 0: graphing keys -->
+                    <use class="ti-key-y" href="#ti-fn-key" x="28" y="160"/>
+                    <use href="#ti-fn-key" x="60" y="160"/>
+                    <use href="#ti-fn-key" x="92" y="160"/>
+                    <use href="#ti-fn-key" x="124" y="160"/>
+                    <use href="#ti-fn-key" x="156" y="160"/>
+                    <!-- Rows 1-2 left: 2nd / mode / del, alpha / X,T,θ,n / stat -->
+                    <use href="#ti-key" x="28" y="178"/><use href="#ti-key" x="60" y="178"/><use href="#ti-key" x="92" y="178"/>
+                    <use href="#ti-key" x="28" y="197"/><use href="#ti-key" x="60" y="197"/><use href="#ti-key" x="92" y="197"/>
+                    <!-- D-pad -->
+                    <use href="#ti-dpad-v" x="145" y="175"/>
+                    <use href="#ti-dpad-h" x="125" y="188"/><use href="#ti-dpad-h" x="167" y="188"/>
+                    <use href="#ti-dpad-v" x="145" y="201"/>
+                    <!-- Row 3: math, apps, prgm, vars, clear -->
+                    <use href="#ti-key" x="28" y="218"/><use class="ti-key-apps" href="#ti-key" x="60" y="218"/><use class="ti-key-prgm" href="#ti-key" x="92" y="218"/><use href="#ti-key" x="124" y="218"/><use href="#ti-key" x="156" y="218"/>
+                    <!-- Row 4: x^-1, sin, cos, tan, ^ -->
+                    <use href="#ti-key" x="28" y="236"/><use href="#ti-key" x="60" y="236"/><use href="#ti-key" x="92" y="236"/><use href="#ti-key" x="124" y="236"/><use href="#ti-key" x="156" y="236"/>
+                    <!-- Row 5: x^2, ,, (, ), ÷ -->
+                    <use href="#ti-key" x="28" y="254"/><use href="#ti-key" x="60" y="254"/><use href="#ti-key" x="92" y="254"/><use href="#ti-key" x="124" y="254"/><use href="#ti-key" x="156" y="254"/>
+                    <!-- Row 6: log, 7, 8, 9, × -->
+                    <use href="#ti-key" x="28" y="272"/><use href="#ti-key" x="60" y="272"/><use href="#ti-key" x="92" y="272"/><use href="#ti-key" x="124" y="272"/><use href="#ti-key" x="156" y="272"/>
+                    <!-- Row 7: ln, 4, 5, 6, - -->
+                    <use href="#ti-key" x="28" y="290"/><use href="#ti-key" x="60" y="290"/><use href="#ti-key" x="92" y="290"/><use href="#ti-key" x="124" y="290"/><use href="#ti-key" x="156" y="290"/>
+                    <!-- Row 8: sto->, 1, 2, 3, + -->
+                    <use href="#ti-key" x="28" y="308"/><use href="#ti-key" x="60" y="308"/><use href="#ti-key" x="92" y="308"/><use href="#ti-key" x="124" y="308"/><use href="#ti-key" x="156" y="308"/>
+                    <!-- Row 9: on, 0, ., (-), enter -->
+                    <use href="#ti-key" x="28" y="326"/><use href="#ti-key" x="60" y="326"/><use href="#ti-key" x="92" y="326"/><use href="#ti-key" x="124" y="326"/><use class="ti-key-enter" href="#ti-key" x="156" y="326"/>
+                  </g>
+                  <g class="ti-key-labels" fill="var(--ink)" text-anchor="middle">
+                    <text x="41" y="167">y=</text><text x="73" y="167">wind</text><text x="105" y="167">zoom</text><text x="137" y="167">trac</text><text x="169" y="167">grph</text>
+                    <text x="41" y="187">2nd</text><text x="73" y="187">mode</text><text x="105" y="187">del</text>
+                    <text x="41" y="206">alpha</text><text x="73" y="206">X,T,θ</text><text x="105" y="206">stat</text>
+                    <text x="154" y="182">▲</text><text x="133" y="196">◄</text><text x="175" y="196">►</text><text x="154" y="208">▼</text>
+                    <text x="41" y="227">math</text><text x="73" y="227">apps</text><text x="105" y="227">prgm</text><text x="137" y="227">vars</text><text x="169" y="227">clear</text>
+                    <text x="41" y="245">x⁻¹</text><text x="73" y="245">sin</text><text x="105" y="245">cos</text><text x="137" y="245">tan</text><text x="169" y="245">^</text>
+                    <text x="41" y="263">x²</text><text x="73" y="263">,</text><text x="105" y="263">(</text><text x="137" y="263">)</text><text x="169" y="263">÷</text>
+                    <text x="41" y="281">log</text><text x="73" y="281">7</text><text x="105" y="281">8</text><text x="137" y="281">9</text><text x="169" y="281">×</text>
+                    <text x="41" y="299">ln</text><text x="73" y="299">4</text><text x="105" y="299">5</text><text x="137" y="299">6</text><text x="169" y="299">-</text>
+                    <text x="41" y="317">sto→</text><text x="73" y="317">1</text><text x="105" y="317">2</text><text x="137" y="317">3</text><text x="169" y="317">+</text>
+                    <text x="41" y="335">on</text><text x="73" y="335">0</text><text x="105" y="335">.</text><text x="137" y="335">(-)</text><text x="169" y="335">enter</text>
+                  </g>
+                  <g class="ti-key-rings" fill="none" stroke="#fff2c6" stroke-width="2.5">
+                    <rect class="ti-ring-y" x="26" y="158" width="30" height="14" rx="2"/>
+                    <rect class="ti-ring-apps" x="58" y="216" width="30" height="17" rx="2"/>
+                    <rect class="ti-ring-prgm" x="90" y="216" width="30" height="17" rx="2"/>
+                    <rect class="ti-ring-enter" x="154" y="324" width="30" height="17" rx="2"/>
+                  </g>
+                </g>
+                <g class="ti-screen">
+                  <rect class="ti-lcd-bg" x="36" y="58" width="140" height="84"/>
+                  <rect class="ti-lcd-bg" x="32" y="62" width="148" height="76"/>
+                  <g class="ti-connected-wrap">
+                    <rect x="40" y="74" width="72.4" height="22" fill="var(--lcd)" opacity="0"/>
+                    <text class="ti-connected-text" x="40" y="92" fill="var(--ink)">CONNECTED</text>
+                  </g>
+                  <g class="ti-cursor-track">
+                    <rect class="ti-cursor" x="40" y="80" width="8" height="12" fill="var(--ink)"/>
+                  </g>
+                  <g class="ti-read-bars" fill="var(--ink)">
+                    <rect x="48" y="100" width="24" height="8"/>
+                    <rect x="80" y="100" width="24" height="8"/>
+                    <rect x="112" y="100" width="24" height="8"/>
+                  </g>
+                  <g class="ti-step-lcd" fill="var(--ink)" text-anchor="middle">
+                    <text class="ti-lcd-hint ti-hint-v2" x="106" y="94">PRGM &gt; A</text>
+                    <text class="ti-lcd-sub ti-hint-v2" x="106" y="118">+ ENTER</text>
+                    <text class="ti-lcd-hint ti-hint-v3" x="106" y="94">ARTIFICE</text>
+                    <text class="ti-lcd-sub ti-hint-v3" x="106" y="118">V3 SETUP</text>
+                    <text class="ti-lcd-hint ti-hint-v3-staged" x="106" y="94">INEQUALZ</text>
+                    <text class="ti-lcd-sub ti-hint-v3-staged" x="106" y="118">STAY ON Y=</text>
+                    <text class="ti-lcd-hint ti-hint-v3-launch" x="106" y="94">APPS &gt;</text>
+                    <text class="ti-lcd-sub ti-hint-v3-launch" x="106" y="118">ASMHOOK2</text>
+                    <text class="ti-lcd-hint ti-hint-v3-reboot" x="106" y="90">REBOOTING</text>
+                    <text class="ti-lcd-hint ti-hint-crystal" x="106" y="94">CRYSTAL</text>
+                    <text class="ti-lcd-sub ti-hint-crystal" x="106" y="118">READY</text>
+                    <text class="ti-lcd-hint ti-hint-transfer" x="106" y="88">SENDING</text>
+                  </g>
+                </g>
+                <g class="ti-port">
+                  <rect x="204" y="184" width="20" height="24" fill="var(--ink)"/>
+                  <rect x="204" y="188" width="16" height="16" fill="var(--lcd)"/>
+                  <rect x="224" y="188" width="4" height="16" fill="var(--ink)"/>
+                </g>
+                <g class="ti-cable">
+                  <path d="M228 196 H252 V260 H300" fill="none" stroke="var(--ink)" stroke-width="8" stroke-linejoin="miter"/>
+                  <rect class="ti-packet" x="-6" y="-6" width="12" height="12" fill="var(--ink)"/>
+                  <rect class="ti-packet back" x="-6" y="-6" width="12" height="12" fill="var(--ink)"/>
+                </g>
+                <g class="ti-signals" fill="var(--ink)">
+                  <rect class="ti-dot-1" x="272" y="224" width="8" height="8"/>
+                  <rect class="ti-dot-2" x="288" y="224" width="8" height="8"/>
+                </g>
+                <g class="ti-plug">
+                  <rect x="296" y="248" width="8" height="24" fill="var(--ink)"/>
+                  <rect x="304" y="236" width="60" height="48" fill="var(--ink)"/>
+                  <rect x="308" y="240" width="52" height="40" fill="var(--lcd)"/>
+                  <g fill="var(--ink)">
+                    <rect x="312" y="256" width="36" height="4"/>
+                    <rect x="344" y="252" width="4" height="12"/>
+                    <rect x="348" y="256" width="4" height="4"/>
+                    <rect x="320" y="252" width="4" height="4"/>
+                    <rect x="324" y="248" width="12" height="4"/>
+                    <rect x="336" y="244" width="8" height="8"/>
+                    <rect x="324" y="260" width="4" height="4"/>
+                    <rect x="328" y="264" width="8" height="4"/>
+                    <rect x="336" y="264" width="8" height="8"/>
+                  </g>
+                </g>
+              </svg>
+            </div>
+          </div>
+          <div id="setup-body"></div>
+        </div>
+      </div>
+    </div>
   </dialog>
 </body>
 </html>

@@ -134,6 +134,8 @@ fn usb_error(e: nusb::Error) -> Error {
     use nusb::ErrorKind::*;
     Error::Usb(match e.kind() {
         Busy => "another program is using this calculator. Quit TI Connect CE and try again".into(),
+        _ if cfg!(windows) && e.os_error() == Some(5) =>
+            "Windows denied USB access (error 5). Close TI Connect CE or any other calculator app.".into(),
         PermissionDenied => "the computer would not allow access to this calculator".into(),
         Disconnected | NotFound => "the calculator was unplugged".into(),
         _ => format!("USB error: {e}"),
@@ -234,20 +236,20 @@ async fn open_link_usb(info: &DeviceInfo, side: Side) -> Result<LinkPort> {
 
     let (port, mut remote) = LinkPort::pair();
     tokio::spawn(async move {
-        let _iface = iface; // keeps the claim until this task ends
         while ep_in.pending() < 4 {
             ep_in.submit(Buffer::new(64));
         }
-        let reason = loop {
+        let reason = 'connected: loop {
             tokio::select! {
                 biased;
+                () = remote.events.closed() => break "closed".to_string(),
                 done = ep_in.next_complete() => {
                     if let Err(e) = done.status {
                         break transfer_error(e).to_string();
                     }
                     for frame in Frame::parse_all(&done.buffer[..done.actual_len]) {
                         if remote.events.send(PortEvent::Frame(frame)).is_err() {
-                            break;
+                            break 'connected "closed".to_string();
                         }
                     }
                     let mut again = done.buffer;
@@ -270,6 +272,17 @@ async fn open_link_usb(info: &DeviceInfo, side: Side) -> Result<LinkPort> {
         };
         ep_in.cancel_all();
         ep_out.cancel_all();
+        // Retire cancelled transfers and release the WinUSB handle before the
+        // cable is marked closed and the engine tries to open it again.
+        let _ = timeout(Duration::from_millis(750), async {
+            tokio::join!(
+                async { while ep_in.pending() > 0 { ep_in.next_complete().await; } },
+                async { while ep_out.pending() > 0 { ep_out.next_complete().await; } },
+            );
+        }).await;
+        drop(ep_in);
+        drop(ep_out);
+        drop(iface);
         let _ = remote.events.send(PortEvent::Closed(reason));
     });
     Ok(port)

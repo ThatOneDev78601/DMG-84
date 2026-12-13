@@ -12,7 +12,169 @@ const MAX_OFF: usize = 1 << 13;
 const MAX_REF: usize = (1 << 8) + (1 << 3);
 
 /// Battery RAM sizes TI-Boy CE creates, plus the 48-byte clock footer MBC3 games add.
+///
+/// TI-Boy CE (`setup.asm` / `mbc.asm`) stores:
+/// - `0..20`: 5 little-endian `u32` latched MBC3 RTC registers (S, M, H, DL, DH)
+/// - `20..40`: 5 little-endian `u32` current MBC3 RTC registers (S, M, H, DL, DH)
+/// - `40..48`: little-endian `u64` UTC Unix timestamp in seconds (upper 16 bits zero)
 pub const RTC_FOOTER: usize = 48;
+
+const WEEK_SECS: u64 = 7 * 86_400;
+/// Unix epoch (`1970-01-01T00:00:00Z`) was a Thursday (`4` in Crystal's `0 = Sun..6 = Sat`).
+const EPOCH_WEEKDAY: u64 = 4;
+/// International Pokémon Crystal SRAM `wStartDay..=wStartSecond` (`0x2048..=0x204B`).
+const CRYSTAL_START_CLOCK: usize = 0x2048;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtcRegs {
+    pub seconds: u8,
+    pub minutes: u8,
+    pub hours: u8,
+    pub days: u16,
+    pub halted: bool,
+    pub day_carry: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrystalClock {
+    pub weekday: u8,
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtcInfo {
+    pub current: RtcRegs,
+    pub latched: RtcRegs,
+    pub timestamp: u64,
+    pub in_game: Option<CrystalClock>,
+}
+
+pub fn has_rtc_footer(sav: &[u8]) -> bool {
+    sav.len() == 32_768 + RTC_FOOTER || sav.len() == 8_192 + RTC_FOOTER
+}
+
+fn read_u32_le(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[..4].try_into().unwrap())
+}
+
+fn decode_rtc_regs(bytes: &[u8]) -> RtcRegs {
+    let dl = read_u32_le(&bytes[12..16]) as u16;
+    let dh = read_u32_le(&bytes[16..20]) as u8;
+    RtcRegs {
+        seconds: (read_u32_le(&bytes[0..4]) & 0x3F) as u8,
+        minutes: (read_u32_le(&bytes[4..8]) & 0x3F) as u8,
+        hours: (read_u32_le(&bytes[8..12]) & 0x1F) as u8,
+        days: (dl & 0xFF) | (u16::from(dh & 0x01) << 8),
+        halted: dh & 0x40 != 0,
+        day_carry: dh & 0x80 != 0,
+    }
+}
+
+fn write_rtc_regs(bytes: &mut [u8], days: u16, hours: u8, minutes: u8, seconds: u8) {
+    let fields = [
+        u32::from(seconds),
+        u32::from(minutes),
+        u32::from(hours),
+        u32::from(days & 0xFF),
+        u32::from((days >> 8) & 1),
+    ];
+    for (slot, val) in bytes.chunks_exact_mut(4).zip(fields) {
+        slot.copy_from_slice(&val.to_le_bytes());
+    }
+}
+
+fn crystal_start_secs(sav: &[u8]) -> Option<u64> {
+    if sav.len() < 0x8000 || crystal_trainer(&sav[..0x8000]).is_none() {
+        return None;
+    }
+    let [day, hour, min, sec] = [
+        sav[CRYSTAL_START_CLOCK],
+        sav[CRYSTAL_START_CLOCK + 1],
+        sav[CRYSTAL_START_CLOCK + 2],
+        sav[CRYSTAL_START_CLOCK + 3],
+    ];
+    if day >= 7 || hour >= 24 || min >= 60 || sec >= 60 {
+        return None;
+    }
+    Some(((u64::from(day) * 24 + u64::from(hour)) * 60 + u64::from(min)) * 60 + u64::from(sec))
+}
+
+fn clock_from_week_secs(total: u64) -> CrystalClock {
+    let secs = total % WEEK_SECS;
+    CrystalClock {
+        weekday: (secs / 86_400) as u8,
+        hours: ((secs % 86_400) / 3600) as u8,
+        minutes: ((secs % 3600) / 60) as u8,
+        seconds: (secs % 60) as u8,
+    }
+}
+
+pub fn rtc_decode(sav: &[u8]) -> Option<RtcInfo> {
+    if !has_rtc_footer(sav) {
+        return None;
+    }
+    let footer = &sav[sav.len() - RTC_FOOTER..];
+    let latched = decode_rtc_regs(&footer[0..20]);
+    let current = decode_rtc_regs(&footer[20..40]);
+    let timestamp = u64::from_le_bytes(footer[40..48].try_into().unwrap());
+    let in_game = crystal_start_secs(sav).map(|start| {
+        let rtc_secs = ((u64::from(current.days) * 24 + u64::from(current.hours)) * 60
+            + u64::from(current.minutes))
+            * 60
+            + u64::from(current.seconds);
+        clock_from_week_secs(start + rtc_secs)
+    });
+    Some(RtcInfo { current, latched, timestamp, in_game })
+}
+
+/// Sync the 48-byte MBC3 clock footer to `unix_secs` / `local_offset_secs`.
+///
+/// For valid Pokémon Crystal saves (`wStart*` at `0x2048..=0x204B`), solves `rtc_current`
+/// and `rtc_latched` so `wStart + rtc_current` matches the PC's local weekday and clock
+/// without mutating bytes inside the checksummed SRAM blocks.
+pub fn rtc_patch(sav: &mut [u8], unix_secs: u64, local_offset_secs: i32) -> Result<()> {
+    if !has_rtc_footer(sav) {
+        return Err(Error::Save("this save does not have a 48-byte MBC3 clock footer".into()));
+    }
+    let start_opt = crystal_start_secs(sav);
+    let local_secs = i128::from(unix_secs) + i128::from(local_offset_secs) + i128::from(EPOCH_WEEKDAY * 86_400);
+    let target_week = local_secs.rem_euclid(i128::from(WEEK_SECS)) as u64;
+    let footer_offset = sav.len() - RTC_FOOTER;
+    let footer = &mut sav[footer_offset..];
+    if let Some(start) = start_opt {
+        let rtc_secs = (target_week + WEEK_SECS - start) % WEEK_SECS;
+        let days = (rtc_secs / 86_400) as u16;
+        let hours = ((rtc_secs % 86_400) / 3600) as u8;
+        let minutes = ((rtc_secs % 3600) / 60) as u8;
+        let seconds = (rtc_secs % 60) as u8;
+        write_rtc_regs(&mut footer[0..20], days, hours, minutes, seconds);
+        write_rtc_regs(&mut footer[20..40], days, hours, minutes, seconds);
+    }
+    // TI-Boy CE checks the upper 16 bits of the 64-bit timestamp are zero.
+    let ts48 = unix_secs & 0xFFFF_FFFF_FFFF;
+    footer[40..48].copy_from_slice(&ts48.to_le_bytes());
+    Ok(())
+}
+
+/// An empty cartridge can have a running clock before the player first saves.
+pub(crate) fn is_blank_sram(raw: &[u8]) -> bool {
+    let data = match raw.len().checked_sub(RTC_FOOTER) {
+        Some(len) if len >= 512 && len.is_power_of_two() => &raw[..len],
+        _ => raw,
+    };
+    if data.is_empty() || [0, 0xff].iter().any(|&erased| data.iter().all(|&b| b == erased)) {
+        return true;
+    }
+    // Crystal may initialize only sRTCStatusFlags before the first in-game save.
+    const RTC_STATUS: usize = 0x0c60;
+    data.len() == 0x8000 && data[RTC_STATUS] == 0x80
+        && data[..RTC_STATUS].iter().chain(&data[RTC_STATUS + 1..]).all(|&b| b == 0)
+}
 
 /// Unpack a `<ROM>SAV` AppVar body into the bytes other emulators use.
 pub fn unpack(body: &[u8]) -> Result<Vec<u8>> {
@@ -154,9 +316,19 @@ pub struct Trainer {
     pub hours: u16,
     pub minutes: u8,
     pub badges: u32,
+    #[serde(default)]
+    pub johto_badges: u8,
+    #[serde(default)]
+    pub kanto_badges: u8,
+    #[serde(default)]
+    pub female: bool,
     pub party: u8,
     pub caught: u32,
 }
+
+mod crystal_names;
+mod crystal_inspect;
+pub use crystal_inspect::{crystal_details, CrystalDetails, CrystalDiff, PartyChange, PartyMon};
 
 /// Read trainer details from an international Pokémon Crystal save.
 ///
@@ -182,6 +354,9 @@ pub fn crystal_trainer(sav: &[u8]) -> Option<Trainer> {
         hours: u16::from_be_bytes([data[0x2052], data[0x2053]]),
         minutes: data[0x2054],
         badges: data[0x23E5].count_ones() + data[0x23E6].count_ones(),
+        johto_badges: data[0x23E5].count_ones() as u8,
+        kanto_badges: data[0x23E6].count_ones() as u8,
+        female: data[0x3E3D] == 1,
         party: data[0x2865].min(6),
         caught: data[0x2A27..0x2A47].iter().map(|b| b.count_ones()).sum(),
     })
@@ -203,6 +378,17 @@ pub(crate) fn demo_save(name: &str, hours: u16) -> Vec<u8> {
     s[0x2054] = 34;
     s[0x23E5] = 0b1111;
     s[0x2865] = 6;
+    let species = [152, 161, 163, 25, 74, 129];
+    s[0x2866..0x286C].copy_from_slice(&species);
+    s[0x286C] = 0xFF;
+    for (slot, species) in species.into_iter().enumerate() {
+        let offset = 0x286D + slot * 48;
+        s[offset] = species;
+        s[offset + 6..offset + 8].copy_from_slice(&54321u16.to_be_bytes());
+        s[offset + 21] = slot as u8;
+        s[offset + 31] = 8 + slot as u8;
+        s[0x29CF + slot * 11] = 0x50;
+    }
     s[0x2A27] = 0xFF;
     let sum = s[0x2009..=0x2B82].iter().fold(0u16, |t, &b| t.wrapping_add(b as u16));
     s[0x2D0D..0x2D0F].copy_from_slice(&sum.to_le_bytes());
@@ -215,15 +401,20 @@ fn decode_text(bytes: &[u8]) -> String {
         .take_while(|&&b| b != 0x50)
         .map(|&b| match b {
             0x7F => ' ',
-            0x80..=0x99 => (b'A' + b - 0x80) as char,
-            0xA0..=0xB9 => (b'a' + b - 0xA0) as char,
-            0xF6..=0xFF => (b'0' + b - 0xF6) as char,
+            0x80..=0x99 => char::from(b'A' + (b - 0x80)),
+            0xA0..=0xB9 => char::from(b'a' + (b - 0xA0)),
+            0xC0..=0xC5 => ['Ä', 'Ö', 'Ü', 'ä', 'ö', 'ü'][usize::from(b - 0xC0)],
+            0xF6..=0xFF => char::from(b'0' + (b - 0xF6)),
+            0xE0 => '\'',
             0xE3 => '-',
             0xE6 => '?',
             0xE7 => '!',
-            0xE8 => '.',
+            0xE8 | 0xF2 => '.',
+            0xE9 => '&',
             0xEA => 'é',
             0xEF => '♂',
+            0xF3 => '/',
+            0xF4 => ',',
             0xF5 => '♀',
             _ => '·',
         })
@@ -293,7 +484,10 @@ mod tests {
         let mut s = demo_save("ROCKY", 41);
         let t = crystal_trainer(&s).unwrap();
         assert_eq!((t.name.as_str(), t.id, t.hours, t.minutes), ("ROCKY", 54321, 41, 34));
-        assert_eq!((t.badges, t.party, t.caught), (4, 6, 8));
+        assert_eq!((t.badges, t.party, t.caught, t.female), (4, 6, 8, false));
+        s[0x3E3D] = 1;
+        assert!(crystal_trainer(&s).unwrap().female);
+        s[0x3E3D] = 0;
         s[0x2100] ^= 1;
         assert_eq!(crystal_trainer(&s), None);
         assert_eq!(crystal_trainer(&[0; 8192]), None);
@@ -311,5 +505,39 @@ mod tests {
         assert!(fit_import(&vec![5; 8192], Some(&current)).is_err());
         assert!(fit_import(&vec![5; 1000], None).is_err());
         assert_eq!(fit_import(&vec![5; 32812], Some(&current)).unwrap().len(), 32816);
+    }
+
+    #[test]
+    fn rtc_decode_and_patch_crystal_and_non_crystal() {
+        let mut s = demo_save("ROCKY", 41);
+        // Thu 15:17:22 start clock inside primary SRAM (recompute checksum).
+        s[0x2048..0x204C].copy_from_slice(&[4, 15, 17, 22]);
+        let sum = s[0x2009..=0x2B82].iter().fold(0u16, |t, &b| t.wrapping_add(b as u16));
+        s[0x2D0D..0x2D0F].copy_from_slice(&sum.to_le_bytes());
+        let snap = s[..0x8000].to_vec();
+
+        // 2026-12-13T02:25:10Z -> EST (-18000s) is Saturday 2026-12-12 21:25:10.
+        let unix_secs = 1_797_128_710u64;
+        let offset = -5 * 3600;
+        rtc_patch(&mut s, unix_secs, offset).unwrap();
+        assert_eq!(&s[..0x8000], &snap[..], "Crystal SRAM and checksums must stay untouched");
+
+        let info = rtc_decode(&s).unwrap();
+        assert_eq!(info.timestamp, unix_secs);
+        assert_eq!(info.in_game, Some(CrystalClock { weekday: 6, hours: 21, minutes: 25, seconds: 10 }));
+        assert_eq!(info.current, info.latched);
+        assert!(!info.current.halted && !info.current.day_carry);
+
+        // Non-Crystal 8KB + 48B footer preserves registers and updates timestamp cleanly.
+        let mut small = vec![0u8; 8_192 + RTC_FOOTER];
+        small[8_192 + 20] = 42;
+        rtc_patch(&mut small, unix_secs, offset).unwrap();
+        let small_info = rtc_decode(&small).unwrap();
+        assert_eq!(small_info.timestamp, unix_secs);
+        assert_eq!(small_info.current.seconds, 42);
+        assert_eq!(small_info.in_game, None);
+
+        assert_eq!(rtc_decode(&vec![0u8; 32_768]), None);
+        assert!(rtc_patch(&mut vec![0u8; 32_768], unix_secs, offset).is_err());
     }
 }

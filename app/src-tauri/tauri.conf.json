@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TI-Boy Link",
+  "productName": "DMG-84",
   "version": "0.1.0",
   "identifier": "io.github.thatonedev78601.tiboylink",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "TI-Boy Link",
+        "title": "DMG-84: Desktop Manager & Gateway for TI-84 Plus CE",
         "width": 1060,
         "height": 760,
         "minWidth": 900,
@@ -21,14 +21,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; script-src 'self'"
+      "csp": "default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/versions/generation-ii/crystal/transparent/; script-src 'self'"
     }
   },
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "nsis"],
     "category": "Utility",
-    "shortDescription": "Link cable, save backups and file transfer for TI-84 Plus CE",
+    "shortDescription": "DMG-84: Desktop Manager & Gateway for TI-84 Plus CE",
     "copyright": "GPL-3.0. TI-Boy CE by calc84maniac.",
     "icon": [
       "icons/32x32.png",

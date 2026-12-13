@@ -6,6 +6,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use crate::tifile::Variable;
 use crate::{Error, Result};
 
@@ -32,11 +34,13 @@ const V_VAR_HDR: u16 = 0x000A;
 const V_RTS: u16 = 0x000B;
 const V_VAR_REQ: u16 = 0x000C;
 const V_VAR_CNTS: u16 = 0x000D;
+const V_VAR_MODIFY: u16 = 0x0010;
 const V_DATA_ACK: u16 = 0xAA00;
 const V_DELAY_ACK: u16 = 0xBB00;
 const V_EOT: u16 = 0xDD00;
 const V_ERROR: u16 = 0xEE00;
 
+const P_DEVICE_ID: u16 = 0x0005;
 const P_FREE_RAM: u16 = 0x000E;
 const P_FREE_ARCHIVE: u16 = 0x0011;
 const P_OS_VERSION: u16 = 0x0052;
@@ -47,6 +51,8 @@ const A_SIZE: u16 = 1;
 const A_TYPE: u16 = 2;
 const A_ARCHIVED: u16 = 3;
 const A_VERSION: u16 = 8;
+// TI-OS uses a different ID for the type filter than VAR_HDR uses for type.
+const VAR_TYPE_FILTER: u16 = 0x0011;
 
 const REPLY: Duration = Duration::from_secs(10);
 /// Writing to Archive can trigger a garbage collect that takes a minute or more.
@@ -54,11 +60,12 @@ const REPLY_STORE: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Info {
+    pub device_id: Option<String>,
     pub os: String,
     pub boot: String,
     pub python: bool,
     pub free_ram: u64,
-    pub free_archive: u64,
+    pub free_archive: Option<u64>,
 }
 
 /// A directory entry: what is on the calculator, without its contents.
@@ -229,7 +236,7 @@ impl<P: Pipe> Dusb<P> {
     }
 
     pub async fn info(&mut self) -> Result<Info> {
-        let ids = [P_FREE_RAM, P_FREE_ARCHIVE, P_OS_VERSION, P_BOOT_VERSION, P_PYTHON];
+        let ids = [P_DEVICE_ID, P_FREE_RAM, P_FREE_ARCHIVE, P_OS_VERSION, P_BOOT_VERSION, P_PYTHON];
         let mut req = (ids.len() as u16).to_be_bytes().to_vec();
         ids.iter().for_each(|id| req.extend_from_slice(&id.to_be_bytes()));
         self.send(V_PARAM_REQ, &req).await?;
@@ -246,8 +253,11 @@ impl<P: Pipe> Dusb<P> {
             let val = c.take(len)?;
             let text = || String::from_utf8_lossy(val).trim_matches('\0').trim().to_string();
             match id {
+                P_DEVICE_ID if val.iter().any(|&byte| byte != 0) => {
+                    info.device_id = Some(format!("{:x}", Sha256::digest(val)));
+                }
                 P_FREE_RAM => info.free_ram = be(val),
-                P_FREE_ARCHIVE => info.free_archive = be(val),
+                P_FREE_ARCHIVE if !val.is_empty() => info.free_archive = Some(be(val)),
                 P_OS_VERSION => info.os = text(),
                 P_BOOT_VERSION => info.boot = text(),
                 P_PYTHON => info.python = be(val) != 0,
@@ -282,7 +292,7 @@ impl<P: Pipe> Dusb<P> {
         let mut req = vec![0, entry.name.len() as u8];
         req.extend_from_slice(&entry.name);
         req.extend_from_slice(&[0, 1, 0xFF, 0xFF, 0xFF, 0xFF]);
-        for n in [2, A_SIZE, A_ARCHIVED, 1, A_TYPE, 4] {
+        for n in [3, A_ARCHIVED, A_VERSION, A_SIZE, 1, VAR_TYPE_FILTER, 4] {
             req.extend_from_slice(&n.to_be_bytes());
         }
         req.extend_from_slice(&entry.type_attr);
@@ -321,6 +331,20 @@ impl<P: Pipe> Dusb<P> {
                 self.raw_write(RAW_ACK, &ACK_BODY).await?;
             }
         }
+        Ok(())
+    }
+
+    pub async fn delete(&mut self, entry: &Entry) -> Result<()> {
+        let mut req = vec![0, entry.name.len() as u8];
+        req.extend_from_slice(&entry.name);
+        req.extend_from_slice(&[0, 0, 1]); // name terminator and one source attribute
+        req.extend_from_slice(&VAR_TYPE_FILTER.to_be_bytes());
+        req.extend_from_slice(&[0, 4]);
+        req.extend_from_slice(&entry.type_attr);
+        // Honor file protection. An empty destination tells TI-OS to delete the variable.
+        req.extend_from_slice(&[0, 0, 0, 0, 0]);
+        self.send(V_VAR_MODIFY, &req).await?;
+        self.recv(&[V_DATA_ACK], REPLY_STORE).await?;
         Ok(())
     }
 

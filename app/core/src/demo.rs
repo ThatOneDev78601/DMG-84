@@ -11,37 +11,83 @@ use crate::usb::Mode;
 
 type Files = Arc<Mutex<Vec<Variable>>>;
 
+struct DemoCalc {
+    plugged: bool,
+    mode: Mode,
+    files: Files,
+    os: String,
+    python: bool,
+    free_ram: u32,
+    free_archive: u32,
+}
+
 pub struct World {
-    calcs: Mutex<Vec<(bool, Mode, Files)>>,
+    calcs: Mutex<Vec<DemoCalc>>,
 }
 
 impl World {
     /// `link` calculators sit in TIBOYLNK, `files` calculators at the home screen.
     pub fn new(link: usize, files: &[(&str, u16)]) -> Arc<World> {
-        let mut calcs: Vec<_> =
-            (0..link).map(|_| (true, Mode::Link, Files::default())).collect();
+        let mut calcs: Vec<_> = (0..link)
+            .map(|_| DemoCalc {
+                plugged: true,
+                mode: Mode::Link,
+                files: Files::default(),
+                os: "5.4.0.0034".into(),
+                python: false,
+                free_ram: 151_552,
+                free_archive: 2_000_000,
+            })
+            .collect();
         for (trainer, hours) in files {
-            calcs.push((true, Mode::Files, Arc::new(Mutex::new(shelf(trainer, *hours)))));
+            calcs.push(DemoCalc {
+                plugged: true,
+                mode: Mode::Files,
+                files: Arc::new(Mutex::new(shelf(trainer, *hours))),
+                os: "5.4.0.0034".into(),
+                python: false,
+                free_ram: 151_552,
+                free_archive: 2_000_000,
+            });
         }
         Arc::new(World { calcs: Mutex::new(calcs) })
     }
 
     pub fn set_plugged(&self, n: usize, plugged: bool) {
-        self.calcs.lock().unwrap()[n].0 = plugged;
+        self.calcs.lock().unwrap()[n].plugged = plugged;
+    }
+
+    pub fn set_os(&self, n: usize, os: &str, python: bool) {
+        let mut calcs = self.calcs.lock().unwrap();
+        calcs[n].os = os.to_string();
+        calcs[n].python = python;
+    }
+
+    pub fn set_free(&self, n: usize, free_ram: u32, free_archive: u32) {
+        let mut calcs = self.calcs.lock().unwrap();
+        calcs[n].free_ram = free_ram;
+        calcs[n].free_archive = free_archive;
     }
 
     pub fn files(&self, n: usize) -> Files {
-        self.calcs.lock().unwrap()[n].2.clone()
+        self.calcs.lock().unwrap()[n].files.clone()
     }
 
     pub(crate) fn plugged_in(&self) -> Vec<(usize, Mode)> {
         let calcs = self.calcs.lock().unwrap();
-        calcs.iter().enumerate().filter(|(_, c)| c.0).map(|(n, c)| (n, c.1)).collect()
+        calcs.iter().enumerate().filter(|(_, c)| c.plugged).map(|(n, c)| (n, c.mode)).collect()
     }
 
     pub(crate) fn open_files(&self, n: usize) -> FileCalc {
+        let calcs = self.calcs.lock().unwrap();
+        let c = &calcs[n];
         let mut calc = FileCalc::new(vec![]);
-        calc.vars = self.files(n);
+        calc.device_id = (n as u64 + 1).to_be_bytes();
+        calc.vars = c.files.clone();
+        calc.os = c.os.clone();
+        calc.python = c.python;
+        calc.free_ram = c.free_ram;
+        calc.free_archive = c.free_archive;
         calc
     }
 

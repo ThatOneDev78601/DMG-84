@@ -356,8 +356,12 @@ impl Crystal {
 /// It checks requests strictly (packet sizes, acknowledgements, terminators), so a protocol
 /// mistake fails a test here instead of confusing a real calculator.
 pub struct FileCalc {
+    pub device_id: [u8; 8],
     pub vars: std::sync::Arc<std::sync::Mutex<Vec<crate::tifile::Variable>>>,
+    pub os: String,
+    pub free_ram: u32,
     pub free_archive: u32,
+    pub python: bool,
     /// Some OS versions end a file with an extra marker and some do not.
     pub sends_eot: bool,
     out: std::collections::VecDeque<Vec<u8>>,
@@ -373,8 +377,12 @@ pub struct FileCalc {
 impl FileCalc {
     pub fn new(vars: Vec<crate::tifile::Variable>) -> FileCalc {
         FileCalc {
+            device_id: 1u64.to_be_bytes(),
             vars: std::sync::Arc::new(std::sync::Mutex::new(vars)),
+            os: "5.4.0.0034".into(),
+            free_ram: 151_552,
             free_archive: 2_000_000,
+            python: false,
             sends_eot: true,
             out: Default::default(),
             queued: Default::default(),
@@ -447,10 +455,12 @@ impl FileCalc {
                 for id in b[2..].chunks(2) {
                     out.extend_from_slice(id);
                     let val: Option<Vec<u8>> = match id[1] {
-                        0x0E => Some(vec![0, 0, 0, 0, 0, 2, 0x50, 0]),
+                        0x05 => Some(self.device_id.to_vec()),
+                        0x0E => Some([vec![0; 4], self.free_ram.to_be_bytes().to_vec()].concat()),
                         0x11 => Some([vec![0; 4], self.free_archive.to_be_bytes().to_vec()].concat()),
-                        0x52 => Some(b"5.4.0.0034\0".to_vec()),
+                        0x52 => Some([self.os.as_bytes(), b"\0"].concat()),
                         0x53 => Some(b"5.3.6.0017".to_vec()),
+                        0x5D => self.python.then(|| vec![1]),
                         _ => None,
                     };
                     match val {
@@ -475,12 +485,16 @@ impl FileCalc {
                 let n = b[1] as usize;
                 let name = &b[2..2 + n];
                 let rest = &b[2 + n..];
-                assert_eq!(rest[..16], [0, 1, 255, 255, 255, 255, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2]);
-                assert_eq!((&rest[16..18], rest.len()), (&[0u8, 4][..], 24));
-                assert_eq!(rest[22..], [0, 0]);
+                assert_eq!(
+                    rest[..20],
+                    [0, 1, 255, 255, 255, 255, 0, 3, 0, 3, 0, 8, 0, 1, 0, 1, 0, 0x11, 0, 4]
+                );
+                assert_eq!((&rest[24..], rest.len()), (&[0u8, 0][..], 26));
                 let found = {
                     let vars = self.vars.lock().unwrap();
-                    vars.iter().find(|v| v.name == name && v.kind == rest[21]).cloned()
+                    vars.iter()
+                        .find(|v| v.name == name && rest[20..24] == [0xF0, 0x07, 0, v.kind])
+                        .cloned()
                 };
                 match found {
                     Some(v) => {
@@ -503,6 +517,9 @@ impl FileCalc {
                 if archived && size as u32 > self.free_archive {
                     return self.reply(0xEE00, &[0, 0x0C]);
                 }
+                if !archived && size as u32 > self.free_ram {
+                    return self.reply(0xEE00, &[0, 0x0C]);
+                }
                 self.incoming = Some(crate::tifile::Variable {
                     name: b[2..2 + n].to_vec(),
                     kind,
@@ -522,6 +539,24 @@ impl FileCalc {
                 vars.push(v);
                 drop(vars);
                 self.reply(0xAA00, &[1]);
+            }
+            0x0010 => {
+                let n = b[1] as usize;
+                let name = &b[2..2 + n];
+                let attr = &b[2 + n..];
+                assert_eq!(b[0], 0);
+                assert_eq!(attr[..10], [0, 0, 1, 0, 0x11, 0, 4, 0xF0, 0x07, 0]);
+                assert_eq!(attr[11..], [0, 0, 0, 0, 0]);
+                let mut vars = self.vars.lock().unwrap();
+                let before = vars.len();
+                vars.retain(|v| v.name != name || v.kind != attr[10]);
+                let deleted = vars.len() < before;
+                drop(vars);
+                if deleted {
+                    self.reply(0xAA00, &[1]);
+                } else {
+                    self.reply(0xEE00, &[0, 0x0E]);
+                }
             }
             0xDD00 => assert!(b.is_empty()),
             k => panic!("the computer sent an unknown message {k:#06X}"),
