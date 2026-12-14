@@ -273,6 +273,7 @@ input::placeholder { color: var(--lcd-3); }
 @keyframes run { from { offset-distance: 0%; } to { offset-distance: 100%; } }
 .cable-stats { text-align: center; color: var(--ink-2); font-size: 19px; }
 .cable-label { text-align: center; font-family: var(--pixel); font-size: 8px; margin: 0 0 6px; }
+.cable-label:not(:first-child) { margin-top: 16px; }
 
 .steps { margin: 4px 0 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { counter-increment: step; position: relative; padding-left: 30px; margin-bottom: 8px; }
